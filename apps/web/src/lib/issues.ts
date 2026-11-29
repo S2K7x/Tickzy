@@ -22,7 +22,7 @@ export interface Issue {
 }
 export interface TimelineMessage {
   kind: "message"; id: string; created_at: string;
-  message: { id: string; visibility: "public" | "internal"; direction: "in" | "out"; author: { type: string; id: string | null; name: string | null }; body: { text: string }; source: string; delivery_state: string | null;
+  message: { id: string; visibility: "public" | "internal"; direction: "in" | "out"; author: { type: string; id: string | null; name: string | null }; body: { text: string; ast?: unknown }; source: string; delivery_state: string | null;
     /** Channel facts (email): subject, sender_verified, automated_reason, spam, thread_unverified, attachments. */
     meta?: MessageMeta };
 }
@@ -31,6 +31,8 @@ export interface MessageMeta {
   attachments?: { name: string; type: string; size: number; inline: boolean }[]; attachments_imported?: boolean;
   /** Outbound (T-303a): why the channel did not deliver the reply; when the receiving mail server accepted it. */
   delivery_error?: string; delivered_at?: string;
+  /** Remote images removed from a formatted email (tracking / IP leak, ADR-035). */
+  images_blocked?: number;
 }
 export interface TimelineEvent {
   kind: "event"; id: string; created_at: string;

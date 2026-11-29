@@ -202,3 +202,20 @@ describe("system email and configuration", () => {
       .toThrow(/https in production/);
   });
 });
+
+describe("formatted inbound email (T-302b, ADR-035)", () => {
+  it("stores an allowlisted body_ast, serves it on the timeline, and counts blocked remote images", async () => {
+    await webhook(inbound({ Subject: "Formatted", TextBody: "Export fails after 30s. Steps: Open export Run", HtmlBody: `<div>Export <b>fails</b> after <a href="https://status.globex.com/x" onclick="steal()">30s</a>.</div><ol><li>Open export</li><li>Run</li></ol><img src="https://tracker.example/p.gif"><script>alert(1)</script>` }));
+    const m = (await byExternal(`<in-${seq}@globex.com>`))!;
+    const issue = (await app.inject({ url: `/v1/issues/${m.issueId}`, headers: auth(alice, ws) })).json();
+    const item = (await app.inject({ url: `/v1/issues/${issue.key}/timeline`, headers: auth(alice, ws) })).json().data.find((i: { kind: string; id: string }) => i.kind === "message" && i.id === m.id);
+    expect(item.message.body.text).toBe("Export fails after 30s. Steps: Open export Run");
+    expect(item.message.body.ast).toEqual({ v: 1, blocks: [
+      { t: "p", c: [{ t: "text", v: "Export " }, { t: "text", v: "fails", m: ["b"] }, { t: "text", v: " after " }, { t: "link", href: "https://status.globex.com/x", c: [{ t: "text", v: "30s" }] }, { t: "text", v: "." }] },
+      { t: "list", ordered: true, items: [[{ t: "p", c: [{ t: "text", v: "Open export" }] }], [{ t: "p", c: [{ t: "text", v: "Run" }] }]] },
+    ] });
+    expect(item.message.meta.images_blocked).toBe(1);
+    expect(JSON.stringify(item.message)).not.toMatch(/steal|script|alert|tracker/);
+  });
+});
+

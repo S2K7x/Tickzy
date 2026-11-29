@@ -4,6 +4,7 @@ import { schema, type ChannelKind, type Tx } from "@tickzy/db";
 import { applyMessageToIssue, createIssue, issueKey, recordEvent, type Issue } from "../issues/domain.ts";
 import { resolveContact, type IdentityKind } from "../customers/resolution.ts";
 import { randomBase32 } from "../../lib/tokens.ts";
+import type { MessageDoc } from "@tickzy/shared/message-ast";
 
 /**
  * Inbound customer messages (T-206; the entry point channel ingestion calls in M3). Runs in the caller's tenant
@@ -19,6 +20,8 @@ export interface InboundMessage {
   externalId: string;
   sender: { kind: IdentityKind; key: string; name?: string | undefined };
   body: string;
+  /** Formatted body (ADR-035), already validated; null/undefined → the UI shows `body`. */
+  bodyAst?: MessageDoc | null | undefined;
   /** Account of the channel endpoint (e.g. a Slack Connect channel mapped to one customer). */
   endpointDefaultAccountId?: string | null | undefined;
   receivedAt?: Date | undefined;
@@ -103,7 +106,7 @@ export async function recordInboundMessage(tx: Tx, workspaceId: string, input: I
 
   await tx.insert(schema.messages).values({
     id: messageId, workspaceId, conversationId: conversation!.id, issueId: issue.id, direction: "in", visibility: "public",
-    authorType: "contact", authorId: contact.contactId, bodyText: input.body, source: input.channel, externalId: input.externalId,
+    authorType: "contact", authorId: contact.contactId, bodyText: input.body, bodyAst: input.bodyAst ?? null, source: input.channel, externalId: input.externalId,
     deliveryState: "received", createdAt: now, meta: { ...(input.meta ?? {}), ...(input.automated ? { automated: true } : {}) },
   });
   await tx.update(schema.conversations).set({ lastMessageAt: now }).where(eq(schema.conversations.id, conversation!.id));

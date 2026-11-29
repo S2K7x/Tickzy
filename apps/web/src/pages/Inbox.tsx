@@ -17,6 +17,7 @@ import { SavedViewsBar } from "./inbox-views.tsx";
 import type { SavedView } from "../lib/views.ts";
 import { activeFilterCount, BulkBar, BulkSummary, FILTER_KEYS, FilterChips, FilterPanel, type QueueFilters } from "./inbox-tools.tsx";
 import { errorMessage } from "../lib/api.ts";
+import { MessageBody } from "../components/MessageBody.tsx";
 
 export interface InboxSearch extends QueueFilters { view?: ViewId; sort?: SortId; issue?: string; q?: string; saved?: string }
 
@@ -330,8 +331,8 @@ function TimelineRow({ item, memberName, undeliverable }: { item: TimelineItem; 
         )}
       </span>
       {m.meta && <MessageFlags meta={m.meta} />}
-      <div className={`max-w-[85%] whitespace-pre-wrap rounded-2xl px-3.5 py-2.5 text-sm ${internal ? "border border-dashed border-warn bg-warn-soft text-fg" : customer ? "border border-line bg-surface-2 text-fg" : "bg-primary text-primary-fg"}`}>
-        {m.body.text}
+      <div className={`min-w-0 max-w-[85%] rounded-2xl px-3.5 py-2.5 text-sm [overflow-wrap:anywhere] ${internal ? "border border-dashed border-warn bg-warn-soft text-fg" : customer ? "border border-line bg-surface-2 text-fg" : "bg-primary text-primary-fg"}`}>
+        <MessageBody text={m.body.text} ast={m.body.ast} />
       </div>
       {m.delivery_state === "failed" && m.meta?.delivery_error && (
         <p className="max-w-[85%] text-right text-[12px] text-danger">{m.meta.delivery_error} The customer did not receive this reply.</p>
@@ -359,6 +360,11 @@ function MessageFlags({ meta }: { meta: MessageMeta }) {
       </span>
     ),
     meta.automated && <span key="auto" className={`${chip} border-line text-muted`} title={`Automated mail (${meta.automated_reason ?? "auto-reply"}) — it did not reopen or change the issue.`}>Automated</span>,
+    !!meta.images_blocked && (
+      <span key="images" className={`${chip} border-line text-muted`} title="Images loaded from the sender's servers are not shown: opening them would tell the sender when and from where the email was read.">
+        {meta.images_blocked} remote image{meta.images_blocked === 1 ? "" : "s"} not shown
+      </span>
+    ),
     meta.spam && <span key="spam" className={`${chip} border-warn text-warn`} title="The spam filter scored this message as likely spam.">Possible spam</span>,
     files.length > 0 && (
       <span key="files" className={`${chip} border-line text-muted`} title={files.map((f) => f.name).join(", ")}>

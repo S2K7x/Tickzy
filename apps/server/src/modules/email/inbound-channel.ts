@@ -3,6 +3,7 @@ import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { schema, type Tx } from "@tickzy/db";
 import type { InboundChannel, StoredInboundEvent } from "../ingest/channel.ts";
 import { recordInboundMessage } from "../messages/inbound.ts";
+import { formattedEmail } from "./html-ast.ts";
 import { inboundRecipient, normalizeEmail, withoutAttachmentContent, type PostmarkInbound } from "./parse.ts";
 
 /**
@@ -122,6 +123,7 @@ export function postmarkInboundChannel(opts: PostmarkInboundOptions): InboundCha
       // 3. Automated mail never starts an issue (loop guard).
       if (!conversation && mail.automated) return "ignored";
 
+      const formatted = formattedEmail(p.HtmlBody, mail.body);
       const [endpoint] = ev.endpointId ? await tx.select().from(schema.channelEndpoints).where(eq(schema.channelEndpoints.id, ev.endpointId)) : [];
       await recordInboundMessage(tx, ev.workspaceId, {
         channel: "email",
@@ -131,6 +133,7 @@ export function postmarkInboundChannel(opts: PostmarkInboundOptions): InboundCha
         externalId: mail.messageId,
         sender: { kind: "email", key: mail.from.email, name: mail.from.name || undefined },
         body: mail.body || "(empty message)",
+        bodyAst: formatted.doc,
         title: mail.subject || undefined,
         endpointDefaultAccountId: endpoint?.defaultAccountId ?? null,
         automated: !!mail.automated,
@@ -142,6 +145,7 @@ export function postmarkInboundChannel(opts: PostmarkInboundOptions): InboundCha
           ...(mail.automated ? { automated_reason: mail.automated } : {}),
           ...(threadUnverified ? { thread_unverified: true } : {}),
           ...(mail.attachments.length ? { attachments: mail.attachments, attachments_imported: false } : {}),
+          ...(formatted.imagesBlocked ? { images_blocked: formatted.imagesBlocked } : {}),
         },
       });
       return "processed";

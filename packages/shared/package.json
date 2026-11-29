@@ -19,6 +19,10 @@
     "./views": {
       "types": "./src/views.ts",
       "default": "./src/views.ts"
+    },
+    "./message-ast": {
+      "types": "./src/message-ast.ts",
+      "default": "./src/message-ast.ts"
     }
   },
   "scripts": {

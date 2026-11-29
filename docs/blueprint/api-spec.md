@@ -66,7 +66,7 @@ Codes: `unauthenticated` 401, `forbidden` 403, `not_found` 404, `validation_fail
 ```ts
 Workspace { id: 'ws_…', name, slug, issue_prefix, region: 'us'|'eu', created_at }
 Issue { id:'iss_…', key:'TKZ-42', number, title, status:{category, id, name}, priority, assignee:{membership_id,user_id,name,email}|null, team_id|null, account:{id,name,tier}|null, requester:{id,name}|null, channel, product_area|null, labels:{id,name,color}[], fields:Record<string,unknown>, sla:{metric,state,due_at}[] (empty until the SLA engine, M3/M4), first_response_at, resolved_at, created_at, updated_at, version }
-Message { id:'msg_…', issue_id, visibility:'public'|'internal', direction:'in'|'out', author:{type,id,name}, body:{text, ast}, source, delivery_state, attachments:[], created_at }
+Message { id:'msg_…', issue_id, visibility:'public'|'internal', direction:'in'|'out', author:{type,id,name}, body:{text, ast: MessageDoc|null — formatted body (ADR-035: blocks p/h/list/quote/pre/hr, inlines text/link/br/img; clients render it from the allowlist or fall back to text)}, source, delivery_state, attachments:[], created_at }
 ```
 
 ## 4. Webhook events (outbound, typed)
