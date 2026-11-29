@@ -1,5 +1,5 @@
 import { createHash, timingSafeEqual } from "node:crypto";
-import { and, desc, eq, inArray } from "drizzle-orm";
+import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { schema, type Tx } from "@tickzy/db";
 import type { InboundChannel, StoredInboundEvent } from "../ingest/channel.ts";
 import { recordInboundMessage } from "../messages/inbound.ts";
@@ -14,6 +14,36 @@ import { inboundRecipient, normalizeEmail, withoutAttachmentContent, type Postma
  * - Threading: reply token → In-Reply-To/References (only for verified senders) → new thread. Automated mail that
  *   matches no thread is dropped (loop guard); on a thread it is stored but never reopens or changes status.
  */
+/** Postmark outbound webhook payloads (bounce, delivery, spam complaint) — the fields we use. */
+interface DeliveryEventPayload {
+  RecordType?: string; MessageID?: string; Type?: string; TypeCode?: number; Description?: string; Details?: string;
+  Email?: string; Recipient?: string; BouncedAt?: string; DeliveredAt?: string; Inactive?: boolean;
+}
+const DELIVERY_RECORDS = new Set(["Bounce", "Delivery", "SpamComplaint"]);
+
+/**
+ * A bounce or complaint marks our message failed with a readable reason (and tells the inbox through the outbox);
+ * a delivery records when the receiving server accepted it. Unknown messages are ignored.
+ */
+async function applyDeliveryEvent(tx: Tx, ev: StoredInboundEvent): Promise<"processed" | "ignored"> {
+  const p = ev.payload as DeliveryEventPayload;
+  const [m] = await tx.select().from(schema.messages).where(and(eq(schema.messages.providerMessageId, p.MessageID!), eq(schema.messages.direction, "out")));
+  if (!m) return "ignored";
+  if (p.RecordType === "Delivery") {
+    await tx.update(schema.messages).set({ meta: sql`${schema.messages.meta} || ${JSON.stringify({ delivered_at: p.DeliveredAt ?? new Date().toISOString() })}::jsonb` }).where(eq(schema.messages.id, m.id));
+    return "processed";
+  }
+  const reason = p.RecordType === "SpamComplaint"
+    ? "The recipient marked this email as spam; their address no longer receives email from this workspace."
+    : `The email bounced${p.Type ? ` (${p.Type})` : ""}${p.Description ? `: ${p.Description}` : "."}`;
+  await tx.update(schema.messages).set({
+    deliveryState: "failed",
+    meta: sql`${schema.messages.meta} || ${JSON.stringify({ delivery_error: reason.slice(0, 500), ...(p.RecordType === "SpamComplaint" ? { spam_complaint: true } : { bounce: { type: p.Type ?? null, inactive: p.Inactive ?? null } }) })}::jsonb`,
+  }).where(eq(schema.messages.id, m.id));
+  await tx.insert(schema.outbox).values({ workspaceId: ev.workspaceId, type: "message.delivery_failed", payload: { message_id: m.id, issue_id: m.issueId, reason: p.RecordType } });
+  return "processed";
+}
+
 export interface PostmarkInboundOptions { username: string; password: string; inboundDomain: string }
 
 // Postmark caps attachments at 35 MB in total; base64 adds a third. Refusing larger bodies would make Postmark
@@ -39,8 +69,21 @@ export function postmarkInboundChannel(opts: PostmarkInboundOptions): InboundCha
       return userOk && passOk;
     },
 
-    parse({ raw }) {
-      const p = JSON.parse(raw.toString("utf8")) as PostmarkInbound;
+    parse({ raw, headers }) {
+      const p = JSON.parse(raw.toString("utf8")) as PostmarkInbound & DeliveryEventPayload;
+      // Outbound delivery events (bounce, delivery, spam complaint) share this endpoint and its credentials.
+      if (typeof p === "object" && p !== null && typeof p.RecordType === "string") {
+        if (!DELIVERY_RECORDS.has(p.RecordType) || typeof p.MessageID !== "string" || !p.MessageID) return { kind: "ignore", reason: `record type ${p.RecordType}` };
+        const trace = String(headers["x-pm-webhook-trace-id"] ?? "").slice(0, 200);
+        const who = String(p.Email ?? p.Recipient ?? "").slice(0, 320);
+        return {
+          kind: "event", eventId: trace ? `trace:${trace}` : `${p.RecordType}:${p.MessageID}:${who}`,
+          route: { by: "provider_message", providerMessageId: p.MessageID },
+          // The complaint/bounce dump can contain the whole original email: never stored.
+          payload: { RecordType: p.RecordType, MessageID: p.MessageID, Type: p.Type, TypeCode: p.TypeCode, Description: p.Description?.slice(0, 500),
+            Details: p.Details?.slice(0, 500), Email: p.Email, Recipient: p.Recipient, BouncedAt: p.BouncedAt, DeliveredAt: p.DeliveredAt, Inactive: p.Inactive },
+        };
+      }
       if (typeof p !== "object" || p === null || typeof p.MessageID !== "string" || !p.MessageID) throw new Error("not a Postmark inbound payload");
       const to = inboundRecipient(p, opts.inboundDomain);
       if (!to) return { kind: "ignore", reason: "no recipient on the inbound domain" };
@@ -52,6 +95,7 @@ export function postmarkInboundChannel(opts: PostmarkInboundOptions): InboundCha
     },
 
     async process(tx: Tx, ev: StoredInboundEvent) {
+      if (typeof (ev.payload as DeliveryEventPayload).RecordType === "string") return applyDeliveryEvent(tx, ev);
       const p = ev.payload as PostmarkInbound;
       const mail = normalizeEmail(p);
       if (!mail.from) return "ignored";
@@ -64,8 +108,10 @@ export function postmarkInboundChannel(opts: PostmarkInboundOptions): InboundCha
       // 2. Headers: only a verified sender may continue an existing thread this way (anyone can forge headers).
       let threadUnverified = false;
       if (!conversation && mail.replyTo.length) {
+        // Any message of an email conversation — the customer's earlier mail or our reply (its Message-ID).
         const [earlier] = await tx.select({ conversationId: schema.messages.conversationId }).from(schema.messages)
-          .where(and(eq(schema.messages.source, "email"), inArray(schema.messages.externalId, mail.replyTo)))
+          .innerJoin(schema.conversations, eq(schema.conversations.id, schema.messages.conversationId))
+          .where(and(eq(schema.conversations.channelKind, "email"), inArray(schema.messages.externalId, mail.replyTo)))
           .orderBy(desc(schema.messages.createdAt)).limit(1);
         if (earlier && mail.verified) {
           conversation = (await tx.select().from(schema.conversations).where(eq(schema.conversations.id, earlier.conversationId)))[0];

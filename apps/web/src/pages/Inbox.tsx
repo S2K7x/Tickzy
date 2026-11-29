@@ -323,6 +323,7 @@ function TimelineRow({ item, memberName, undeliverable }: { item: TimelineItem; 
         <span className="font-semibold text-fg">{m.author.name ?? (customer ? "Customer" : "Team")}</span>
         {internal && <span className="ml-1.5 rounded bg-warn-soft px-1.5 py-px text-[11px] font-semibold text-warn">Internal note</span>}
         <span className="ml-1.5">{relativeTime(item.created_at)}</span>
+        {m.delivery_state === "pending" && <span className="ml-1.5 text-muted">Sending…</span>}
         {m.delivery_state === "failed" && <span className="ml-1.5 font-semibold text-danger">Not delivered</span>}
         {undeliverable && !customer && !internal && m.delivery_state === null && (
           <span className="ml-1.5 font-semibold text-warn" title="This channel cannot deliver replies yet: the reply is saved on the issue but the customer did not receive it.">Not sent</span>
@@ -332,6 +333,9 @@ function TimelineRow({ item, memberName, undeliverable }: { item: TimelineItem; 
       <div className={`max-w-[85%] whitespace-pre-wrap rounded-2xl px-3.5 py-2.5 text-sm ${internal ? "border border-dashed border-warn bg-warn-soft text-fg" : customer ? "border border-line bg-surface-2 text-fg" : "bg-primary text-primary-fg"}`}>
         {m.body.text}
       </div>
+      {m.delivery_state === "failed" && m.meta?.delivery_error && (
+        <p className="max-w-[85%] text-right text-[12px] text-danger">{m.meta.delivery_error} The customer did not receive this reply.</p>
+      )}
     </li>
   );
 }

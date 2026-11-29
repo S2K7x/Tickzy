@@ -16,10 +16,28 @@ export interface OutboundMessage {
   bodyAst: unknown;
 }
 
+export interface DeliveryResult {
+  /** The id other messages refer to (email: our RFC Message-ID, used for threading; Slack: ts). */
+  externalId: string;
+  /** The provider's own id when it differs (Postmark MessageID — bounce/delivery webhooks carry only that). */
+  providerMessageId?: string | undefined;
+}
+
 export interface ChannelAdapter {
   readonly kind: ChannelKind;
-  /** Sends one message. Must be safe to retry (the worker retries on errors); returns the provider's message id. */
-  deliver(message: OutboundMessage): Promise<{ externalId: string }>;
+  /**
+   * Sends one message. Must be safe to retry (the worker retries ordinary errors with backoff). Throw
+   * `PermanentDeliveryError` when retrying cannot help (invalid or suppressed recipient, rejected content).
+   */
+  deliver(message: OutboundMessage): Promise<DeliveryResult>;
+}
+
+/** A failure retrying cannot fix: the message is marked failed at once, with this (user-facing) reason. */
+export class PermanentDeliveryError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "PermanentDeliveryError";
+  }
 }
 
 export interface DeliveryRegistry {

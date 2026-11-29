@@ -7,6 +7,8 @@ import { ConsoleEmailTransport } from "./lib/email.ts";
 import { createDeliveryRegistry } from "./modules/messages/delivery.ts";
 import { createIngestRegistry } from "./modules/ingest/channel.ts";
 import { postmarkInboundChannel } from "./modules/email/inbound-channel.ts";
+import { emailDeliveryAdapter } from "./modules/email/outbound-adapter.ts";
+import { createPostmarkClient, PostmarkEmailTransport } from "./lib/postmark.ts";
 import { searchIndexAvailable } from "./modules/search/service.ts";
 
 // Process roles (architecture §3): `api` (REST + WebSocket), `ingest` (provider webhooks), `worker` (jobs), or `all`
@@ -20,7 +22,16 @@ const config = loadConfig();
 const database = createDatabase(config.DATABASE_URL);
 // One registry shared by the API (decides whether a reply is deliverable) and the worker (delivers it).
 // Channel adapters are registered here as channels ship (Slack, email — M3).
-const channels = createDeliveryRegistry([]);
+const postmark = config.EMAIL_TRANSPORT === "postmark" && config.POSTMARK_SERVER_TOKEN
+  ? createPostmarkClient({ serverToken: config.POSTMARK_SERVER_TOKEN, baseUrl: config.POSTMARK_API_URL })
+  : null;
+const emailTransport = postmark && config.EMAIL_FROM_ADDRESS
+  ? new PostmarkEmailTransport(postmark, `"${config.EMAIL_FROM_NAME.replace(/["\\\r\n]/g, "")}" <${config.EMAIL_FROM_ADDRESS}>`)
+  : new ConsoleEmailTransport();
+// Email replies need both directions: Postmark to send, the inbound domain for the Reply-To reply token.
+const channels = createDeliveryRegistry(postmark && config.EMAIL_FROM_ADDRESS && config.INBOUND_EMAIL_DOMAIN
+  ? [emailDeliveryAdapter({ db: database.db, client: postmark, fromAddress: config.EMAIL_FROM_ADDRESS, inboundDomain: config.INBOUND_EMAIL_DOMAIN })]
+  : []);
 // Inbound channels (provider webhooks), shared by the ingest role (receives) and the worker (processes).
 const ingest = createIngestRegistry([
   ...(config.INBOUND_EMAIL_DOMAIN && config.POSTMARK_INBOUND_USER && config.POSTMARK_INBOUND_PASSWORD
@@ -28,7 +39,7 @@ const ingest = createIngestRegistry([
     : []),
 ]);
 const app = await buildApp({
-  config, database, email: new ConsoleEmailTransport(), channels, ingest,
+  config, database, email: emailTransport, channels, ingest,
   surfaces: { api: roleArg === "api" || roleArg === "all", ingest: roleArg === "ingest" || roleArg === "all" },
 });
 // ADR-028: without the tickzy_system role, search stays correct but scans instead of using its index.

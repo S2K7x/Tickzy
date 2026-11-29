@@ -29,6 +29,8 @@ export interface TimelineMessage {
 export interface MessageMeta {
   subject?: string; sender_verified?: boolean; automated?: boolean; automated_reason?: string; spam?: boolean; thread_unverified?: boolean;
   attachments?: { name: string; type: string; size: number; inline: boolean }[]; attachments_imported?: boolean;
+  /** Outbound (T-303a): why the channel did not deliver the reply; when the receiving mail server accepted it. */
+  delivery_error?: string; delivered_at?: string;
 }
 export interface TimelineEvent {
   kind: "event"; id: string; created_at: string;

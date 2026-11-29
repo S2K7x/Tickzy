@@ -158,8 +158,10 @@ _Status 2026-11-26: the shared pipeline is **built** (ADR-032) — verify-before
 | T | Malicious attachments | Size/type limits; stored in object storage; virus scan (async; quarantined until clean); served only from a separate domain with `Content-Disposition: attachment` and `nosniff` (SEC-14) via short-lived signed URLs |
 | D | Mail loops and auto-reply storms | **Existing (T-302a):** automated mail detected (headers, DSN, senders, subjects), never opens/reopens issues, dropped without a thread; per-workspace ingestion budget (T-301). Still to do with outbound/AI replies: never auto-reply to automated mail, stop after 3 automated exchanges |
 | D | Crafted email content exhausting the worker (regex backtracking, huge bodies) | **Existing (T-302a):** input caps + linear HTML/text processing; a 200 KB crafted HTML went from 13.7 s to ≤ 22 ms; timing regression tests |
-| S | Outbound spoofing / domain abuse | Send only from domains the workspace verified (DKIM CNAME + Return-Path); refuse unverified From domains |
-| I | Bounce/complaint webhooks forged | Signature/credential verification as in §6.1 |
+| S | Outbound spoofing / domain abuse | **Partly existing (T-303a, ADR-034):** replies are sent only from the single operator-verified sender (`EMAIL_FROM_ADDRESS`), with the agent and workspace in the display name only; header values stripped of CR/LF (no header injection). **Still to do (T-303b):** per-workspace custom domains only after DKIM + Return-Path verification; refuse unverified From domains (TM-13) |
+| I/T | Bounce/complaint webhooks forged (marking a delivered reply as failed) | **Existing (T-303a):** same constant-time Basic credentials as inbound (Postmark does not sign webhooks); routed only by Postmark's own message id to a message we sent; deduped by trace id; payload trimmed before storage |
+| T | Reply sent to the wrong recipient | **Existing (T-303a):** the recipient is derived server-side from the last inbound contact's email identity on that conversation, never from client input; missing → permanent failure, shown to the agent |
+| R | Agent believes a reply reached the customer when it did not | **Existing (T-303a):** delivery state on every reply (Sending… / Not delivered + reason); 422/bounce/spam complaint fail it visibly; delivered time recorded |
 
 ### 6.4 Slack data handling (legal constraints → technical controls)
 - **No training on Slack data:** we do not train or fine-tune models. Every message and future knowledge chunk keeps `source`; any future training/export pipeline must exclude `slack` (architecture §6). (TM-8)
@@ -176,7 +178,8 @@ _Status 2026-11-26: the shared pipeline is **built** (ADR-032) — verify-before
 | D | Spam / bot floods on an unauthenticated endpoint | Per-IP and per-widget-key rate limits; optional allowed-origins list per workspace; message size limits; abuse switch per workspace |
 | I | Clickjacking/embedding the widget elsewhere to phish | Allowed origins per workspace enforced on the widget API (Origin check) |
 
-## 7. Outbound requests & SSRF (SEC-8; affects T-303, T-504, customer webhooks at GA, Slack file downloads)
+## 7. Outbound requests & SSRF (SEC-8; affects T-504, customer webhooks at GA, Slack file downloads)
+_Postmark calls (T-303) go to an operator-configured host (https enforced in production), never to a customer-controlled URL, so they use plain `fetch` rather than `safeFetch`._
 | STRIDE | Threat | Required control |
 |---|---|---|
 | I/E | SSRF: a customer-supplied URL (webhook endpoint, knowledge crawler URL, image proxy, Slack `url_private` redirect) reaches internal services or cloud metadata (169.254.169.254) | **Existing (T-111): `apps/server/src/lib/outbound/safe-fetch.ts`** — the only client allowed for customer-controlled URLs: resolve DNS first and refuse private, loopback, link-local, CGNAT, multicast and IPv6 ULA ranges; pin the resolved IP for the connection (no DNS rebinding); re-check every redirect hop (max 3); https only (http only in dev); timeouts and response size caps; no credentials forwarded across hosts |
@@ -217,6 +220,7 @@ _Status 2026-11-26: the shared pipeline is **built** (ADR-032) — verify-before
 | TM-9 | SSRF through any outbound URL | — | **Mitigated 2026-11-24/26** (T-111: `safeFetch`, 38 tests incl. rebinding, redirects, IPv6-embedded IPv4, TLS hostname checks). Every M3/M5 caller with a customer-controlled URL (email images, Slack file downloads, knowledge crawler, webhooks) must use it — code review item |
 | TM-10 | No dependency/secret scanning or SAST in CI | — | **Mitigated 2026-11-24** (T-112, ADR-030); git-history scan and CodeQL not in place (ADR-030 limits) |
 | TM-11 | Widget impersonation of end users | Medium · High | HMAC identity in T-308; unsigned = anonymous |
+| TM-13 | Shared sender address: one workspace's complaints hurt every workspace's deliverability | Medium · Medium | Until T-303b all replies share the operator sender; bounces/complaints are recorded per message. T-303b: per-workspace verified domains (and a separate Postmark message stream per workspace if reputation isolation is needed) |
 | TM-12 | Prompt injection / AI cost abuse | High · Medium | SEC-11 + no acting tools in MVP + spend caps (T-501, T-505) |
 
 ## 11. How this model is kept current

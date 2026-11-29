@@ -63,7 +63,9 @@ export function ingestRoutes(db: Db, registry: IngestRegistry, opts: { store: Ra
   async function resolve(route: InboundRoute, kind: string): Promise<{ workspaceId: string; connectionId: string | null; endpointId: string | null } | null> {
     const res = route.by === "connection"
       ? await db.execute(sql`SELECT workspace_id, connection_id, NULL::text AS endpoint_id FROM ingest_route_connection(${kind}, ${route.externalTenantId})`)
-      : await db.execute(sql`SELECT workspace_id, connection_id, endpoint_id FROM ingest_route_endpoint(${route.endpointKind}, ${route.externalId})`);
+      : route.by === "endpoint"
+        ? await db.execute(sql`SELECT workspace_id, connection_id, endpoint_id FROM ingest_route_endpoint(${route.endpointKind}, ${route.externalId})`)
+        : await db.execute(sql`SELECT workspace_id, NULL::text AS connection_id, NULL::text AS endpoint_id FROM ingest_route_provider_message(${kind}, ${route.providerMessageId})`);
     const r = res.rows[0] as { workspace_id: string; connection_id: string | null; endpoint_id: string | null } | undefined;
     return r ? { workspaceId: r.workspace_id, connectionId: r.connection_id, endpointId: r.endpoint_id } : null;
   }

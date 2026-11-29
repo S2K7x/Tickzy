@@ -17,7 +17,9 @@ export interface InboundRequest {
 /** Where an event belongs: by the provider tenant (Slack team) or by an endpoint address (email, widget key). */
 export type InboundRoute =
   | { by: "connection"; externalTenantId: string }
-  | { by: "endpoint"; endpointKind: "email_address" | "widget"; externalId: string };
+  | { by: "endpoint"; endpointKind: "email_address" | "widget"; externalId: string }
+  /** Delivery events about a message we sent (bounce, delivery, complaint): by the provider's message id. */
+  | { by: "provider_message"; providerMessageId: string };
 
 export type ParsedInbound =
   /** Provider handshake answered directly, after verification (e.g. Slack url_verification). */

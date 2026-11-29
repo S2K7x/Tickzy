@@ -265,6 +265,7 @@ export const messages = pgTable("messages", {
   editedAt: ts("edited_at"),
   deletedAt: ts("deleted_at"),
   meta: jsonb("meta").$type<Record<string, unknown>>().notNull().default({}),
+  providerMessageId: text("provider_message_id"),
 });
 
 export const attachments = pgTable("attachments", {

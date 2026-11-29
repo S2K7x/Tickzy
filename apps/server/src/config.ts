@@ -18,7 +18,14 @@ const ConfigSchema = z
       .enum(["true", "false"])
       .default("true")
       .transform((v) => v === "true"),
-    EMAIL_TRANSPORT: z.enum(["console"]).default("console"),
+    /** System email and email replies (ADR-015, ADR-034): "console" (development only) or "postmark". */
+    EMAIL_TRANSPORT: z.enum(["console", "postmark"]).default("console"),
+    POSTMARK_SERVER_TOKEN: z.string().min(10).max(200).optional(),
+    /** Postmark API base (tests point it at a fake); https required in production. */
+    POSTMARK_API_URL: z.url().default("https://api.postmarkapp.com"),
+    /** Verified sender address (a confirmed Postmark sender signature/domain) for system email and replies. */
+    EMAIL_FROM_ADDRESS: z.email().optional(),
+    EMAIL_FROM_NAME: z.string().trim().min(1).max(80).default("Tickzy"),
     /**
      * Which proxies may set X-Forwarded-For (client IP drives rate limits). "false" (default) = use the socket
      * address; a number = trust that many hops; otherwise a comma-separated list of proxy addresses/CIDRs.
@@ -53,7 +60,13 @@ const ConfigSchema = z
       ctx.addIssue({ code: "custom", path: ["AUTH_DEV_MODE"], message: "AUTH_DEV_MODE must never be enabled in production" });
     }
     if (c.NODE_ENV === "production" && c.EMAIL_TRANSPORT === "console") {
-      ctx.addIssue({ code: "custom", path: ["EMAIL_TRANSPORT"], message: "console email transport is for development only (Postmark arrives with T-303)" });
+      ctx.addIssue({ code: "custom", path: ["EMAIL_TRANSPORT"], message: "console email transport is for development only; use EMAIL_TRANSPORT=postmark" });
+    }
+    if (c.EMAIL_TRANSPORT === "postmark" && (!c.POSTMARK_SERVER_TOKEN || !c.EMAIL_FROM_ADDRESS)) {
+      ctx.addIssue({ code: "custom", path: ["POSTMARK_SERVER_TOKEN"], message: "EMAIL_TRANSPORT=postmark needs POSTMARK_SERVER_TOKEN and EMAIL_FROM_ADDRESS" });
+    }
+    if (c.NODE_ENV === "production" && !c.POSTMARK_API_URL.startsWith("https://")) {
+      ctx.addIssue({ code: "custom", path: ["POSTMARK_API_URL"], message: "POSTMARK_API_URL must use https in production" });
     }
     for (const key of ["GOOGLE_ISSUER", "MICROSOFT_ISSUER"] as const) {
       if (c.NODE_ENV === "production" && !c[key].startsWith("https://")) {

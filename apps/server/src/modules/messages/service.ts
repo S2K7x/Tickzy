@@ -1,11 +1,11 @@
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, sql } from "drizzle-orm";
 import { AppError, newId } from "@tickzy/shared";
 import { schema, withWorkspace, type ChannelKind, type Db, type Tx } from "@tickzy/db";
 import type { MemberContext } from "../../http/auth.ts";
 import { resolveIssueRef } from "../issues/service.ts";
 import { applyMessageToIssue } from "../issues/domain.ts";
 import { QUEUE_RETRY_LIMIT } from "../../jobs/queue.ts";
-import type { DeliveryRegistry } from "./delivery.ts";
+import { PermanentDeliveryError, type DeliveryRegistry } from "./delivery.ts";
 
 export interface MessageDto {
   id: string; issue_id: string | null; conversation_id: string;
@@ -132,18 +132,23 @@ export async function deliverPendingMessage(
   const adapter = channels.adapterFor(loaded.c.channelKind);
   if (!adapter) return "skipped";
   try {
-    const { externalId } = await adapter.deliver({
+    const { externalId, providerMessageId } = await adapter.deliver({
       workspaceId: job.workspaceId, messageId: loaded.m.id, conversationId: loaded.c.id, externalThreadKey: loaded.c.externalThreadKey,
       endpointId: loaded.c.endpointId, bodyText: loaded.m.bodyText, bodyAst: loaded.m.bodyAst,
     });
     await withWorkspace(db, { workspaceId: job.workspaceId }, (tx) =>
-      tx.update(schema.messages).set({ deliveryState: "sent", externalId }).where(and(eq(schema.messages.id, loaded.m.id), eq(schema.messages.deliveryState, "pending"))));
+      tx.update(schema.messages).set({ deliveryState: "sent", externalId, providerMessageId: providerMessageId ?? null })
+        .where(and(eq(schema.messages.id, loaded.m.id), eq(schema.messages.deliveryState, "pending"))));
     return "sent";
   } catch (err) {
-    if (job.retryCount < QUEUE_RETRY_LIMIT) throw err; // let the queue retry with backoff
-    log(`delivery of ${job.messageId} failed after ${job.retryCount + 1} attempts`, err);
+    const permanent = err instanceof PermanentDeliveryError;
+    if (!permanent && job.retryCount < QUEUE_RETRY_LIMIT) throw err; // let the queue retry with backoff
+    log(`delivery of ${job.messageId} failed${permanent ? " permanently" : ` after ${job.retryCount + 1} attempts`}`, err);
+    // The reason shown to the agent: the adapter's own wording for permanent failures, a generic one otherwise.
+    const reason = permanent ? err.message.slice(0, 500) : "The channel did not accept the message after several attempts.";
     await withWorkspace(db, { workspaceId: job.workspaceId }, async (tx) => {
-      await tx.update(schema.messages).set({ deliveryState: "failed" }).where(and(eq(schema.messages.id, loaded.m.id), eq(schema.messages.deliveryState, "pending")));
+      await tx.update(schema.messages).set({ deliveryState: "failed", meta: sql`${schema.messages.meta} || ${JSON.stringify({ delivery_error: reason })}::jsonb` })
+        .where(and(eq(schema.messages.id, loaded.m.id), eq(schema.messages.deliveryState, "pending")));
       await tx.insert(schema.outbox).values({ workspaceId: job.workspaceId, type: "message.delivery_failed", payload: { message_id: loaded.m.id, issue_id: loaded.m.issueId } });
     });
     return "failed";

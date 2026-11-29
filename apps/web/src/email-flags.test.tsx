@@ -76,4 +76,34 @@ describe("inbound email flags", () => {
     await screen.findByText("We are on it");
     expect(screen.queryByText("Not sent")).toBeNull();
   });
+
+  it("outbound email (T-303a): pending shows 'Sending…'; a bounce shows 'Not delivered' with the reason, as text", async () => {
+    const out = (id: string, text: string, delivery_state: string, meta: Record<string, unknown>) => ({ kind: "message", id, created_at: "2026-11-27T09:05:00Z",
+      message: { id, visibility: "public", direction: "out", author: { type: "member", id: "usr_1", name: "Maya" }, body: { text, ast: null }, source: "ui", delivery_state, edited_at: null, meta } });
+    mockApi({
+      "GET /v1/auth/session": { status: 200, body: SIGNED_IN },
+      "GET /v1/issues?status=triage,waiting_on_us,waiting_on_customer,blocked&sort=updated&limit=50": { status: 200, body: { data: [ISSUE], next_cursor: null } },
+      "GET /v1/issues/ACME-9": { status: 200, body: ISSUE },
+      "GET /v1/issues/ACME-9/timeline": { status: 200, body: { truncated: false, data: [
+        out("msg_a", "On its way", "pending", {}),
+        out("msg_b", "Bounced reply", "failed", { delivery_error: "The email bounced (HardBounce): mailbox not found." }),
+        out("msg_c", "Delivered reply", "sent", { delivered_at: "2026-11-27T09:06:00Z" }),
+      ] } },
+      "GET /v1/channels/delivery": { status: 200, body: { deliverable: ["email"] } },
+      "GET /v1/members": { status: 200, body: { data: [] } },
+      "GET /v1/labels": { status: 200, body: { data: [] } },
+      "GET /v1/teams": { status: 200, body: { data: [] } },
+      "GET /v1/views": { status: 200, body: { data: [] } },
+    } as never);
+    await renderAt("/inbox?issue=ACME-9");
+    const timeline = await screen.findByRole("list", { name: "Timeline" });
+    await within(timeline).findByText("Bounced reply");
+    const items = within(timeline).getAllByRole("listitem");
+    expect(within(items.find((li) => li.textContent?.includes("On its way"))!).getByText("Sending…")).toBeTruthy();
+    const bounced = items.find((li) => li.textContent?.includes("Bounced reply"))!;
+    expect(within(bounced).getByText("Not delivered")).toBeTruthy();
+    expect(within(bounced).getByText(/mailbox not found\. The customer did not receive this reply\./)).toBeTruthy();
+    const ok = items.find((li) => li.textContent?.includes("Delivered reply"))!;
+    expect(within(ok).queryByText(/Not delivered|Sending|Not sent/)).toBeNull();
+  });
 });
