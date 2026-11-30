@@ -5,6 +5,9 @@ import type { DeliveryRegistry } from "../modules/messages/delivery.ts";
 import { deliverPendingMessage } from "../modules/messages/service.ts";
 import { createIngestRegistry, type IngestRegistry } from "../modules/ingest/channel.ts";
 import { processInboundEvent } from "../modules/ingest/processor.ts";
+import { scanAttachment } from "../modules/attachments/scan.ts";
+import type { ObjectStore } from "../lib/storage.ts";
+import type { Scanner } from "../lib/scanner.ts";
 
 /** Job payload produced by the outbox relay. */
 export interface OutboxJob {
@@ -17,17 +20,19 @@ export interface OutboxJob {
 
 export const DELIVER_MESSAGE_QUEUE = "deliver-message";
 export const PROCESS_INBOUND_QUEUE = "process-inbound";
+export const SCAN_ATTACHMENT_QUEUE = "scan-attachment";
 
 /**
  * Central registry of event subscriptions and their consumers. Modules add entries here as they are built
  * (SLA recompute in M4, AI triage in M5, webhooks in M6 …).
  */
-export function registerConsumers(deps: { database: Database; queue: JobQueue; channels: DeliveryRegistry; ingest?: IngestRegistry | undefined; log: (msg: string, err?: unknown) => void }): { subscriptions: Subscriptions; start(): Promise<void> } {
+export function registerConsumers(deps: { database: Database; queue: JobQueue; channels: DeliveryRegistry; ingest?: IngestRegistry | undefined; files?: { store: ObjectStore; scanner: Scanner | null } | null | undefined; log: (msg: string, err?: unknown) => void }): { subscriptions: Subscriptions; start(): Promise<void> } {
   const ingest = deps.ingest ?? createIngestRegistry();
   const subscriptions = new Subscriptions()
     .subscribe("message.created", DELIVER_MESSAGE_QUEUE)
     .subscribe("message.retry_requested", DELIVER_MESSAGE_QUEUE)
-    .subscribe("inbound.received", PROCESS_INBOUND_QUEUE);
+    .subscribe("inbound.received", PROCESS_INBOUND_QUEUE)
+    .subscribe("attachment.received", SCAN_ATTACHMENT_QUEUE);
   return {
     subscriptions,
     async start() {
@@ -40,8 +45,14 @@ export function registerConsumers(deps: { database: Database; queue: JobQueue; c
       // T-301: provider webhooks persisted by the ingest role, processed here (retries with backoff; last attempt → failed).
       await deps.queue.work<OutboxJob>(PROCESS_INBOUND_QUEUE, async (job) => {
         await processInboundEvent(deps.database.db, ingest,
-          { workspaceId: job.data.workspace_id, inboundEventId: String(job.data.payload.inbound_event_id), finalAttempt: job.retryCount >= QUEUE_RETRY_LIMIT }, deps.log);
+          { workspaceId: job.data.workspace_id, inboundEventId: String(job.data.payload.inbound_event_id), finalAttempt: job.retryCount >= QUEUE_RETRY_LIMIT }, deps.log, deps.files?.store ?? null);
       }, { concurrency: 4 });
+      // T-302b-2: virus scan of stored attachments (ADR-036). Without a scanner (development) files stay `unscanned`.
+      await deps.queue.work<OutboxJob>(SCAN_ATTACHMENT_QUEUE, async (job) => {
+        if (!deps.files?.scanner) return;
+        await scanAttachment(deps.database.db, deps.files.store, deps.files.scanner,
+          { workspaceId: job.data.workspace_id, attachmentId: String(job.data.payload.attachment_id), finalAttempt: job.retryCount >= QUEUE_RETRY_LIMIT }, deps.log);
+      }, { concurrency: 2 });
     },
   };
 }

@@ -26,7 +26,13 @@ export type ParsedInbound =
   | { kind: "respond"; status: number; body: unknown }
   /** Verified but nothing to store (event types we do not handle). */
   | { kind: "ignore"; reason: string }
-  | { kind: "event"; eventId: string; route: InboundRoute; payload: unknown };
+  | { kind: "event"; eventId: string; route: InboundRoute; payload: unknown; files?: InboundFile[] };
+
+/**
+ * A file carried in the webhook body (email attachment), kept out of the stored payload. The ingest route writes it to
+ * object storage at a deterministic key before the event is persisted (ADR-036); `position` ties it to the payload.
+ */
+export interface InboundFile { position: number; data: Buffer; contentType: string }
 
 /** A persisted inbound event as the processor hands it to its channel. */
 export interface StoredInboundEvent {

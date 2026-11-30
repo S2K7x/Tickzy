@@ -268,16 +268,26 @@ export const messages = pgTable("messages", {
   providerMessageId: text("provider_message_id"),
 });
 
+export const ATTACHMENT_SCAN_STATES = ["pending", "clean", "infected", "error", "unscanned", "not_stored"] as const;
+export type AttachmentScanState = (typeof ATTACHMENT_SCAN_STATES)[number];
+/** Files of a message (0008, expanded in 0017 — ADR-036). `mime`/`filename` are sender-declared (untrusted). */
 export const attachments = pgTable("attachments", {
   id: text("id").primaryKey(),
   workspaceId: text("workspace_id").notNull(),
   messageId: text("message_id").notNull(),
-  objectKey: text("object_key").notNull(),
+  position: integer("position").notNull().default(0),
+  objectKey: text("object_key"),
   filename: text("filename").notNull(),
   mime: text("mime").notNull(),
+  detectedType: text("detected_type"),
   size: bigint("size", { mode: "number" }).notNull(),
-  scanState: text("scan_state", { enum: ["pending", "clean", "infected", "error"] }).notNull().default("pending"),
+  contentId: text("content_id"),
+  inline: boolean("inline").notNull().default(false),
+  sha256: text("sha256"),
+  scanState: text("scan_state", { enum: ATTACHMENT_SCAN_STATES }).notNull().default("pending"),
+  scanDetail: text("scan_detail"),
   createdAt: ts("created_at").notNull().defaultNow(),
+  scannedAt: ts("scanned_at"),
 });
 
 export const issueEvents = pgTable("issue_events", {

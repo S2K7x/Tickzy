@@ -1,7 +1,9 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { schema, type Tx } from "@tickzy/db";
-import type { InboundChannel, StoredInboundEvent } from "../ingest/channel.ts";
+import { newId } from "@tickzy/shared";
+import type { InboundChannel, InboundFile, StoredInboundEvent } from "../ingest/channel.ts";
+import { inboundFileKey, inboundFilesPrefix } from "../../lib/storage.ts";
 import { recordInboundMessage } from "../messages/inbound.ts";
 import { formattedEmail } from "./html-ast.ts";
 import { inboundRecipient, normalizeEmail, withoutAttachmentContent, type PostmarkInbound } from "./parse.ts";
@@ -45,7 +47,22 @@ async function applyDeliveryEvent(tx: Tx, ev: StoredInboundEvent): Promise<"proc
   return "processed";
 }
 
-export interface PostmarkInboundOptions { username: string; password: string; inboundDomain: string }
+export interface PostmarkInboundOptions {
+  username: string; password: string; inboundDomain: string;
+  /** Attachment import (ADR-036): whether files are written to object storage, and whether a virus scanner runs. */
+  attachments?: { store: boolean; scanner: boolean } | undefined;
+}
+
+/** Per-file and per-message limits for import; larger files are recorded as not stored. */
+export const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024;
+export const MAX_ATTACHMENTS = 50;
+
+/** A display filename: no path, no control characters, bounded. The download always forces this name. */
+export function safeFilename(name: string | undefined): string {
+  const base = (name ?? "").split(/[/\\]/).pop() ?? "";
+  const clean = [...base].filter((ch) => ch.charCodeAt(0) >= 0x20 && ch.charCodeAt(0) !== 0x7f).join("").trim().replace(/^\.+/, "");
+  return clean.slice(0, 255) || "attachment";
+}
 
 // Postmark caps attachments at 35 MB in total; base64 adds a third. Refusing larger bodies would make Postmark
 // retry and finally drop the customer's email, so the limit is above what Postmark can send.
@@ -88,10 +105,25 @@ export function postmarkInboundChannel(opts: PostmarkInboundOptions): InboundCha
       if (typeof p !== "object" || p === null || typeof p.MessageID !== "string" || !p.MessageID) throw new Error("not a Postmark inbound payload");
       const to = inboundRecipient(p, opts.inboundDomain);
       if (!to) return { kind: "ignore", reason: "no recipient on the inbound domain" };
+      // Attachment bytes go to object storage (by position), never into the stored payload; the payload records
+      // which positions were stored and their real (decoded) size, so processing agrees with what the route wrote.
+      const files: InboundFile[] = [];
+      const stored = new Map<number, number>();
+      if (opts.attachments?.store) {
+        (p.Attachments ?? []).slice(0, MAX_ATTACHMENTS).forEach((a, position) => {
+          if (typeof a.Content !== "string" || !a.Content) return;
+          const data = Buffer.from(a.Content, "base64");
+          if (data.length === 0 || data.length > MAX_ATTACHMENT_BYTES) return;
+          files.push({ position, data, contentType: "application/octet-stream" });
+          stored.set(position, data.length);
+        });
+      }
+      const payload = withoutAttachmentContent(p);
+      payload.Attachments = (payload.Attachments ?? []).map((a, position) => ({ ...a, TickzyStoredBytes: stored.get(position) ?? null }));
       return {
         kind: "event", eventId: p.MessageID,
         route: { by: "endpoint", endpointKind: "email_address", externalId: to.address },
-        payload: withoutAttachmentContent(p),
+        payload, files,
       };
     },
 
@@ -125,7 +157,7 @@ export function postmarkInboundChannel(opts: PostmarkInboundOptions): InboundCha
 
       const formatted = formattedEmail(p.HtmlBody, mail.body);
       const [endpoint] = ev.endpointId ? await tx.select().from(schema.channelEndpoints).where(eq(schema.channelEndpoints.id, ev.endpointId)) : [];
-      await recordInboundMessage(tx, ev.workspaceId, {
+      const recorded = await recordInboundMessage(tx, ev.workspaceId, {
         channel: "email",
         threadKey: conversation?.externalThreadKey ?? mail.messageId,
         conversationId: conversation?.id,
@@ -148,7 +180,39 @@ export function postmarkInboundChannel(opts: PostmarkInboundOptions): InboundCha
           ...(formatted.imagesBlocked ? { images_blocked: formatted.imagesBlocked } : {}),
         },
       });
+      // The same email delivered again under another Postmark id: nothing new (its files are removed as ignored).
+      if (recorded.duplicate) return "ignored";
+      await recordAttachments(tx, ev, recorded.messageId, p, opts.attachments);
       return "processed";
     },
   };
+}
+
+/**
+ * One `attachments` row per file (ADR-036). Stored files start `pending` and are queued for the virus scan
+ * (`unscanned` when no scanner runs — development only); the rest are `not_stored` with the reason.
+ */
+async function recordAttachments(tx: Tx, ev: StoredInboundEvent, messageId: string, p: PostmarkInbound, cfg: PostmarkInboundOptions["attachments"]): Promise<void> {
+  const scanner = cfg?.scanner ?? false;
+  const list = (p.Attachments ?? []) as (NonNullable<PostmarkInbound["Attachments"]>[number] & { TickzyStoredBytes?: number | null })[];
+  if (!list.length) return;
+  const prefix = inboundFilesPrefix(ev.workspaceId, "email", ev.providerEventId);
+  const rows = list.slice(0, 1000).map((a, position) => {
+    const stored = typeof a.TickzyStoredBytes === "number";
+    const cid = (a.ContentID ?? "").trim().replace(/^<|>$/g, "").slice(0, 200) || null;
+    return {
+      id: newId("attachment"), workspaceId: ev.workspaceId, messageId, position,
+      filename: safeFilename(a.Name), mime: (a.ContentType ?? "application/octet-stream").slice(0, 100),
+      size: stored ? a.TickzyStoredBytes! : Math.max(0, Math.floor(Number(a.ContentLength) || 0)),
+      contentId: cid, inline: !!cid,
+      objectKey: stored ? inboundFileKey(prefix, position) : null,
+      scanState: stored ? (scanner ? "pending" as const : "unscanned" as const) : "not_stored" as const,
+      scanDetail: stored ? null : position >= MAX_ATTACHMENTS ? "More than 50 files in one message." : !cfg?.store ? "File storage is not configured." : (a.ContentLength ?? 0) > MAX_ATTACHMENT_BYTES ? "Larger than 25 MB." : "The file was empty or too large (25 MB limit).",
+    };
+  });
+  const inserted = await tx.insert(schema.attachments).values(rows).onConflictDoNothing().returning({ id: schema.attachments.id, scanState: schema.attachments.scanState });
+  const pending = inserted.filter((r) => r.scanState === "pending");
+  if (pending.length) {
+    await tx.insert(schema.outbox).values(pending.map((r) => ({ workspaceId: ev.workspaceId, type: "attachment.received", payload: { attachment_id: r.id, message_id: messageId } })));
+  }
 }

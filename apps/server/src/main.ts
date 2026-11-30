@@ -10,6 +10,8 @@ import { postmarkInboundChannel } from "./modules/email/inbound-channel.ts";
 import { emailDeliveryAdapter } from "./modules/email/outbound-adapter.ts";
 import { createPostmarkClient, PostmarkEmailTransport } from "./lib/postmark.ts";
 import { searchIndexAvailable } from "./modules/search/service.ts";
+import { createFsStore, createS3Store, type ObjectStore } from "./lib/storage.ts";
+import { createClamdScanner } from "./lib/scanner.ts";
 
 // Process roles (architecture §3): `api` (REST + WebSocket), `ingest` (provider webhooks), `worker` (jobs), or `all`
 // (solo-stage default: one process runs everything).
@@ -32,14 +34,20 @@ const emailTransport = postmark && config.EMAIL_FROM_ADDRESS
 const channels = createDeliveryRegistry(postmark && config.EMAIL_FROM_ADDRESS && config.INBOUND_EMAIL_DOMAIN
   ? [emailDeliveryAdapter({ db: database.db, client: postmark, fromAddress: config.EMAIL_FROM_ADDRESS, inboundDomain: config.INBOUND_EMAIL_DOMAIN })]
   : []);
+// Attachment storage and virus scanning (ADR-036); config guarantees production has both or neither.
+const fileStore: ObjectStore | null = config.ATTACHMENT_STORAGE === "s3"
+  ? createS3Store({ endpoint: config.S3_ENDPOINT!, bucket: config.S3_BUCKET!, accessKeyId: config.S3_ACCESS_KEY_ID!, secretAccessKey: config.S3_SECRET_ACCESS_KEY!, region: config.S3_REGION })
+  : config.ATTACHMENT_STORAGE === "fs" ? createFsStore(config.ATTACHMENT_FS_DIR!) : null;
+const scanner = config.ATTACHMENT_SCANNER === "clamav" ? createClamdScanner({ host: config.CLAMD_HOST, port: config.CLAMD_PORT }) : null;
 // Inbound channels (provider webhooks), shared by the ingest role (receives) and the worker (processes).
 const ingest = createIngestRegistry([
   ...(config.INBOUND_EMAIL_DOMAIN && config.POSTMARK_INBOUND_USER && config.POSTMARK_INBOUND_PASSWORD
-    ? [postmarkInboundChannel({ inboundDomain: config.INBOUND_EMAIL_DOMAIN, username: config.POSTMARK_INBOUND_USER, password: config.POSTMARK_INBOUND_PASSWORD })]
+    ? [postmarkInboundChannel({ inboundDomain: config.INBOUND_EMAIL_DOMAIN, username: config.POSTMARK_INBOUND_USER, password: config.POSTMARK_INBOUND_PASSWORD,
+      attachments: { store: fileStore !== null, scanner: scanner !== null } })]
     : []),
 ]);
 const app = await buildApp({
-  config, database, email: emailTransport, channels, ingest,
+  config, database, email: emailTransport, channels, ingest, files: fileStore,
   surfaces: { api: roleArg === "api" || roleArg === "all", ingest: roleArg === "ingest" || roleArg === "all" },
 });
 // ADR-028: without the tickzy_system role, search stays correct but scans instead of using its index.
@@ -54,6 +62,7 @@ if (roleArg === "worker" || roleArg === "all") {
     queue: createPgBossQueue(config.DATABASE_URL),
     channels,
     ingest,
+    files: fileStore ? { store: fileStore, scanner } : null,
     inboundRetentionDays: config.INBOUND_RETENTION_DAYS,
     log: (msg, err) => app.log.error({ err }, msg),
   });

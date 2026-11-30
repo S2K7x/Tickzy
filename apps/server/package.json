@@ -15,6 +15,7 @@
     "@fastify/websocket": "11.3.6",
     "@tickzy/db": "workspace:*",
     "@tickzy/shared": "workspace:*",
+    "aws4fetch": "1.0.20",
     "drizzle-orm": "^0.45.4",
     "fastify": "^5.12.8",
     "fastify-type-provider-zod": "^7.0.0",

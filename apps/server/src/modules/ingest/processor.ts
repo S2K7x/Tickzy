@@ -1,6 +1,7 @@
 import { and, asc, eq, sql } from "drizzle-orm";
 import { schema, withWorkspace, type Db, type Tx } from "@tickzy/db";
 import type { IngestRegistry } from "./channel.ts";
+import { inboundFilesPrefix, type ObjectStore } from "../../lib/storage.ts";
 
 /**
  * Worker side of ingestion (T-301): processes one stored inbound event with its channel, exactly once in effect.
@@ -10,7 +11,8 @@ import type { IngestRegistry } from "./channel.ts";
  *   (message only — never the payload) are recorded, then the error is rethrown so the queue retries with backoff.
  * - On the last attempt the event is marked `failed` (kept for inspection until retention).
  */
-export async function processInboundEvent(db: Db, registry: IngestRegistry, job: { workspaceId: string; inboundEventId: string; finalAttempt: boolean }, log: (msg: string, err?: unknown) => void): Promise<void> {
+export async function processInboundEvent(db: Db, registry: IngestRegistry, job: { workspaceId: string; inboundEventId: string; finalAttempt: boolean }, log: (msg: string, err?: unknown) => void, files?: ObjectStore | null): Promise<void> {
+  const ignored: { channel: string; providerEventId: string }[] = [];
   const failure = await withWorkspace(db, { workspaceId: job.workspaceId }, async (tx) => {
     // In-order processing per workspace (ADR-032 amendment): replies must not overtake the message they answer
     // (found with email: an auto-reply processed before its original found no thread). One transaction-level lock
@@ -28,13 +30,20 @@ export async function processInboundEvent(db: Db, registry: IngestRegistry, job:
     let targetError: unknown = null;
     for (const ev of pending) {
       const isTarget = ev.id === target.id;
-      const err = await processOne(tx, registry, ev, isTarget && job.finalAttempt);
+      const err = await processOne(tx, registry, ev, isTarget && job.finalAttempt, (outcome) => { if (outcome === "ignored") ignored.push({ channel: ev.channel, providerEventId: ev.providerEventId }); });
       // An earlier event that fails does not block the rest: its own job retries it.
       if (err && isTarget) targetError = err;
       else if (err) log(`inbound event ${ev.id} failed while draining; its own job will retry`, err);
     }
     return targetError;
   });
+  // After commit: files of events that produced no message are deleted (ADR-036). Best effort — a failure leaves
+  // unreferenced objects, never a message pointing at missing files.
+  if (files) {
+    for (const e of ignored) {
+      await files.deletePrefix(inboundFilesPrefix(job.workspaceId, e.channel, e.providerEventId)).catch((err) => log("could not delete files of an ignored inbound event", err));
+    }
+  }
   if (failure) {
     log(`inbound event ${job.inboundEventId} failed${job.finalAttempt ? " (giving up)" : ", will retry"}`, failure);
     if (!job.finalAttempt) throw failure;
@@ -42,7 +51,7 @@ export async function processInboundEvent(db: Db, registry: IngestRegistry, job:
 }
 
 /** Runs one event's channel in a savepoint and records the outcome; returns the error, if any. */
-async function processOne(tx: Tx, registry: IngestRegistry, ev: typeof schema.inboundEvents.$inferSelect, finalAttempt: boolean): Promise<unknown> {
+async function processOne(tx: Tx, registry: IngestRegistry, ev: typeof schema.inboundEvents.$inferSelect, finalAttempt: boolean, onOutcome: (o: "processed" | "ignored") => void): Promise<unknown> {
   const channel = registry.get(ev.channel);
   if (!channel) {
     await tx.update(schema.inboundEvents).set({ status: "ignored", lastError: `no channel ${ev.channel} in this process`, processedAt: new Date() }).where(eq(schema.inboundEvents.id, ev.id));
@@ -52,6 +61,7 @@ async function processOne(tx: Tx, registry: IngestRegistry, ev: typeof schema.in
     const outcome = await tx.transaction((sp) => channel.process(sp, {
       id: ev.id, workspaceId: ev.workspaceId, connectionId: ev.connectionId, endpointId: ev.endpointId, providerEventId: ev.providerEventId, payload: ev.payload,
     }));
+    onOutcome(outcome);
     await tx.update(schema.inboundEvents).set({ status: outcome, attempts: sql`${schema.inboundEvents.attempts} + 1`, lastError: null, processedAt: new Date() })
       .where(eq(schema.inboundEvents.id, ev.id));
     return null;

@@ -27,6 +27,7 @@ import { taxonomyRoutes } from "./modules/taxonomy/routes.ts";
 import { ingestRoutes } from "./modules/ingest/routes.ts";
 import { emailRoutes } from "./modules/email/routes.ts";
 import { createIngestRegistry, type IngestRegistry } from "./modules/ingest/channel.ts";
+import type { ObjectStore } from "./lib/storage.ts";
 import { viewRoutes } from "./modules/views/routes.ts";
 import { realtimeGateway } from "./modules/realtime/gateway.ts";
 import { messageRoutes } from "./modules/messages/routes.ts";
@@ -44,6 +45,8 @@ export interface AppDeps {
   channels?: DeliveryRegistry;
   /** Inbound channels (T-301); none until the first channel ships (email T-302, Slack T-305). */
   ingest?: IngestRegistry;
+  /** Attachment object storage (ADR-036); null → files are recorded as not stored. */
+  files?: ObjectStore | null;
   /** Which surfaces this process serves (process roles, architecture §3). Default: both. */
   surfaces?: { api?: boolean; ingest?: boolean };
   /** Realtime revalidation interval (tests use a short one). */
@@ -51,7 +54,7 @@ export interface AppDeps {
   now?: () => number;
 }
 
-export async function buildApp({ config, database, email, rateLimitStore = new MemoryRateLimitStore(), now, channels = createDeliveryRegistry(), ingest = createIngestRegistry(), surfaces = {}, realtimeSweepMs }: AppDeps): Promise<FastifyInstance> {
+export async function buildApp({ config, database, email, rateLimitStore = new MemoryRateLimitStore(), now, channels = createDeliveryRegistry(), ingest = createIngestRegistry(), files = null, surfaces = {}, realtimeSweepMs }: AppDeps): Promise<FastifyInstance> {
   const serveApi = surfaces.api ?? true;
   const serveIngest = surfaces.ingest ?? true;
   const app = Fastify({
@@ -98,7 +101,7 @@ export async function buildApp({ config, database, email, rateLimitStore = new M
     }
   });
   if (serveIngest) {
-    await app.register(ingestRoutes(database.db, ingest, { store: rateLimitStore, perWorkspacePerMin: config.INGEST_PER_WORKSPACE_PER_MIN ?? 600, ...(now ? { now } : {}) }));
+    await app.register(ingestRoutes(database.db, ingest, { store: rateLimitStore, perWorkspacePerMin: config.INGEST_PER_WORKSPACE_PER_MIN ?? 600, files, ...(now ? { now } : {}) }));
   }
   if (!serveApi) return app;
   app.get("/v1/openapi.json", { schema: { hide: true } }, async () => app.swagger());

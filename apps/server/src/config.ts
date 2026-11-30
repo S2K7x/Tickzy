@@ -47,6 +47,21 @@ const ConfigSchema = z
     INBOUND_EMAIL_DOMAIN: z.string().regex(/^(?=.{3,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/, "a lower-case domain name").optional(),
     POSTMARK_INBOUND_USER: z.string().min(8).max(100).optional(),
     POSTMARK_INBOUND_PASSWORD: z.string().min(24, "use at least 24 random characters").max(200).optional(),
+    /**
+     * Attachment import (T-302b-2, ADR-036). Storage: `none` (files recorded as not stored), `s3` (R2 or any S3 API),
+     * `fs` (development/tests only). Scanner: `clamav` (clamd TCP) or `none` (development only — files stay
+     * `unscanned`). Production requires https S3 storage with a scanner, or no storage at all.
+     */
+    ATTACHMENT_STORAGE: z.enum(["none", "s3", "fs"]).default("none"),
+    S3_ENDPOINT: z.url().optional(),
+    S3_BUCKET: z.string().regex(/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/, "an S3 bucket name").optional(),
+    S3_ACCESS_KEY_ID: z.string().min(1).max(200).optional(),
+    S3_SECRET_ACCESS_KEY: z.string().min(1).max(200).optional(),
+    S3_REGION: z.string().min(1).max(50).default("auto"),
+    ATTACHMENT_FS_DIR: z.string().min(1).optional(),
+    ATTACHMENT_SCANNER: z.enum(["none", "clamav"]).default("none"),
+    CLAMD_HOST: z.string().min(1).default("127.0.0.1"),
+    CLAMD_PORT: z.coerce.number().int().min(1).max(65535).default(3310),
     /** Google / Microsoft sign-in (T-101b, ADR-024). A provider is offered only when its client id and secret are set. */
     GOOGLE_CLIENT_ID: z.string().optional(),
     GOOGLE_CLIENT_SECRET: z.string().optional(),
@@ -76,6 +91,21 @@ const ConfigSchema = z
     const email = [c.INBOUND_EMAIL_DOMAIN, c.POSTMARK_INBOUND_USER, c.POSTMARK_INBOUND_PASSWORD].filter(Boolean).length;
     if (email !== 0 && email !== 3) {
       ctx.addIssue({ code: "custom", path: ["INBOUND_EMAIL_DOMAIN"], message: "set INBOUND_EMAIL_DOMAIN, POSTMARK_INBOUND_USER and POSTMARK_INBOUND_PASSWORD together" });
+    }
+    if (c.ATTACHMENT_STORAGE === "s3" && (!c.S3_ENDPOINT || !c.S3_BUCKET || !c.S3_ACCESS_KEY_ID || !c.S3_SECRET_ACCESS_KEY)) {
+      ctx.addIssue({ code: "custom", path: ["ATTACHMENT_STORAGE"], message: "ATTACHMENT_STORAGE=s3 needs S3_ENDPOINT, S3_BUCKET, S3_ACCESS_KEY_ID and S3_SECRET_ACCESS_KEY" });
+    }
+    if (c.ATTACHMENT_STORAGE === "fs" && !c.ATTACHMENT_FS_DIR) {
+      ctx.addIssue({ code: "custom", path: ["ATTACHMENT_FS_DIR"], message: "ATTACHMENT_STORAGE=fs needs ATTACHMENT_FS_DIR" });
+    }
+    if (c.NODE_ENV === "production" && c.ATTACHMENT_STORAGE === "fs") {
+      ctx.addIssue({ code: "custom", path: ["ATTACHMENT_STORAGE"], message: "filesystem attachment storage is for development only; use s3" });
+    }
+    if (c.NODE_ENV === "production" && c.ATTACHMENT_STORAGE === "s3" && !c.S3_ENDPOINT?.startsWith("https://")) {
+      ctx.addIssue({ code: "custom", path: ["S3_ENDPOINT"], message: "S3_ENDPOINT must use https in production" });
+    }
+    if (c.NODE_ENV === "production" && c.ATTACHMENT_STORAGE !== "none" && c.ATTACHMENT_SCANNER === "none") {
+      ctx.addIssue({ code: "custom", path: ["ATTACHMENT_SCANNER"], message: "stored attachments must be virus-scanned in production; set ATTACHMENT_SCANNER=clamav" });
     }
     if (c.NODE_ENV === "production" && !c.COOKIE_SECURE) {
       ctx.addIssue({ code: "custom", path: ["COOKIE_SECURE"], message: "cookies must be Secure in production" });
