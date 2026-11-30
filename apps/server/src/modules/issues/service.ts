@@ -1,3 +1,5 @@
+import { INLINE_IMAGE_TYPES } from "../../lib/scanner.ts";
+import type { FileLinks } from "../../lib/file-links.ts";
 import { and, asc, count, desc, eq, ilike, inArray, isNull, or, sql, type SQL, type SQLWrapper } from "drizzle-orm";
 import { AppError, type Priority, type StatusCategory } from "@tickzy/shared";
 import { schema, withWorkspace, type ChannelKind, type Db, type Tx } from "@tickzy/db";
@@ -254,7 +256,25 @@ export interface IssueStats {
   series: { day: string; created: number; resolved: number; first_responses: number; customer_messages: number; team_replies: number }[];
 }
 
-export function createIssuesService(db: Db) {
+export interface IssuesServiceOptions {
+  /** Signs attachment links (ADR-036); null → no file is downloadable. */
+  fileLinks?: FileLinks | null;
+  /** Development without a scanner: `unscanned` files may be downloaded (never in production). */
+  allowUnscanned?: boolean;
+}
+
+/** API shape of an attachment; links only for files that are safe to serve, inline only for byte-verified images. */
+function apiAttachment(a: typeof schema.attachments.$inferSelect, opts: IssuesServiceOptions) {
+  const servable = !!opts.fileLinks && !!a.objectKey && (a.scanState === "clean" || (a.scanState === "unscanned" && !!opts.allowUnscanned));
+  const inlineOk = servable && a.inline && !!a.detectedType && INLINE_IMAGE_TYPES.has(a.detectedType);
+  return {
+    id: a.id, name: a.filename, size: a.size, declared_type: a.mime, inline: a.inline, content_id: a.contentId, state: a.scanState, detail: a.scanDetail,
+    download_url: servable ? opts.fileLinks!.url({ k: a.objectKey!, n: a.filename, t: "application/octet-stream", d: "attachment" }) : null,
+    inline_url: inlineOk ? opts.fileLinks!.url({ k: a.objectKey!, n: a.filename, t: a.detectedType!, d: "inline" }) : null,
+  };
+}
+
+export function createIssuesService(db: Db, opts: IssuesServiceOptions = {}) {
   return {
     /** Real counts and 14-day series for the Overview and inbox tabs (UTC days until workspace time zones, M4). Ignored issues are excluded (FR-3.1). */
     async stats(ctx: MemberContext): Promise<IssueStats> {
@@ -382,6 +402,11 @@ export function createIssuesService(db: Db) {
         const issue = await resolveIssueRef(tx, ref);
         const msgs = await tx.select().from(schema.messages).where(and(eq(schema.messages.issueId, issue.id), isNull(schema.messages.deletedAt))).orderBy(asc(schema.messages.createdAt)).limit(CAP + 1);
         const evts = await tx.select().from(schema.issueEvents).where(eq(schema.issueEvents.issueId, issue.id)).orderBy(asc(schema.issueEvents.id)).limit(CAP + 1);
+        const files = msgs.length
+          ? await tx.select().from(schema.attachments).where(inArray(schema.attachments.messageId, msgs.map((m) => m.id))).orderBy(asc(schema.attachments.position))
+          : [];
+        const filesOf = new Map<string, ReturnType<typeof apiAttachment>[]>();
+        for (const f of files) filesOf.set(f.messageId, [...(filesOf.get(f.messageId) ?? []), apiAttachment(f, opts)]);
         const names = new Map<string, string | null>();
         for (const m of msgs) {
           const k = `${m.authorType}:${m.authorId}`;
@@ -391,6 +416,7 @@ export function createIssuesService(db: Db) {
           ...msgs.map((m) => ({ kind: "message" as const, id: m.id, created_at: m.createdAt.toISOString(), message: {
             id: m.id, visibility: m.visibility, direction: m.direction, author: { type: m.authorType, id: m.authorId, name: names.get(`${m.authorType}:${m.authorId}`) ?? null }, body: { text: m.bodyText, ast: m.bodyAst },
             source: m.source, delivery_state: m.deliveryState, edited_at: m.editedAt?.toISOString() ?? null, meta: m.meta,
+            attachments: filesOf.get(m.id) ?? [],
           } })),
           ...evts.map((e) => ({ kind: "event" as const, id: String(e.id), created_at: e.createdAt.toISOString(), event: { type: e.type, actor: { type: e.actorType, id: e.actorId }, data: e.data } })),
         ].sort((a, b) => a.created_at.localeCompare(b.created_at) || (a.kind === b.kind ? 0 : a.kind === "event" ? -1 : 1));

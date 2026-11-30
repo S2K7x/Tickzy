@@ -31,7 +31,7 @@ describe("MessageBody", () => {
     expect(screen.getAllByRole("listitem").map((li) => li.textContent)).toEqual(["Open export", "Run"]);
     expect(container.querySelector("blockquote")?.textContent).toBe("Earlier note");
     expect(container.querySelector("pre")?.textContent).toBe("ERROR 504\n  at export()");
-    expect(screen.getByText("Image: Error dialog (not imported yet)")).toBeTruthy();
+    expect(screen.getByText("Image: Error dialog (not imported)")).toBeTruthy();
     expect(screen.queryByText("plain fallback")).toBeNull();
     const results = await axe.run(container, { rules: { "color-contrast": { enabled: false } } });
     expect(results.violations.map((v) => v.id)).toEqual([]);

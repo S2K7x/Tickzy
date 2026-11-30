@@ -176,7 +176,6 @@ export function postmarkInboundChannel(opts: PostmarkInboundOptions): InboundCha
           ...(mail.spam ? { spam: true } : {}),
           ...(mail.automated ? { automated_reason: mail.automated } : {}),
           ...(threadUnverified ? { thread_unverified: true } : {}),
-          ...(mail.attachments.length ? { attachments: mail.attachments, attachments_imported: false } : {}),
           ...(formatted.imagesBlocked ? { images_blocked: formatted.imagesBlocked } : {}),
         },
       });

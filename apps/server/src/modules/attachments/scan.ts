@@ -19,8 +19,12 @@ export async function scanAttachment(
   const ctx = { workspaceId: job.workspaceId };
   const [att] = await withWorkspace(db, ctx, (tx) => tx.select().from(schema.attachments).where(eq(schema.attachments.id, job.attachmentId)));
   if (!att || att.scanState !== "pending" || !att.objectKey) return "skipped";
-  const record = (set: Partial<typeof schema.attachments.$inferInsert>) =>
-    withWorkspace(db, ctx, (tx) => tx.update(schema.attachments).set({ ...set, scannedAt: new Date() }).where(eq(schema.attachments.id, att.id)));
+  // Outcome + realtime announcement in one transaction (the open timeline refreshes: "Scanning…" → link/blocked).
+  const record = (set: Partial<typeof schema.attachments.$inferInsert>) => withWorkspace(db, ctx, async (tx) => {
+    await tx.update(schema.attachments).set({ ...set, scannedAt: new Date() }).where(eq(schema.attachments.id, att.id));
+    const [m] = await tx.select({ issueId: schema.messages.issueId }).from(schema.messages).where(eq(schema.messages.id, att.messageId));
+    await tx.insert(schema.outbox).values({ workspaceId: job.workspaceId, type: "attachment.scanned", payload: { attachment_id: att.id, message_id: att.messageId, issue_id: m?.issueId ?? null, state: set.scanState } });
+  });
   try {
     const bytes = await store.get(att.objectKey);
     if (!bytes) {

@@ -8,10 +8,11 @@ import type { FastifyInstance } from "fastify";
 export function registerSecurityHeaders(app: FastifyInstance, opts: { https: boolean }): void {
   app.addHook("onSend", async (_req, reply, payload) => {
     void reply.header("X-Content-Type-Options", "nosniff");
-    void reply.header("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'");
+    // Routes that set their own (attachment files: sandbox, same-site) keep them; the defaults are the strictest.
+    if (!reply.hasHeader("Content-Security-Policy")) void reply.header("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'");
     void reply.header("X-Frame-Options", "DENY");
     void reply.header("Referrer-Policy", "no-referrer");
-    void reply.header("Cross-Origin-Resource-Policy", "same-origin");
+    if (!reply.hasHeader("Cross-Origin-Resource-Policy")) void reply.header("Cross-Origin-Resource-Policy", "same-origin");
     if (!reply.hasHeader("Cache-Control")) void reply.header("Cache-Control", "no-store");
     if (opts.https) void reply.header("Strict-Transport-Security", "max-age=63072000; includeSubDomains");
     return payload;

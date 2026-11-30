@@ -28,6 +28,8 @@ import { ingestRoutes } from "./modules/ingest/routes.ts";
 import { emailRoutes } from "./modules/email/routes.ts";
 import { createIngestRegistry, type IngestRegistry } from "./modules/ingest/channel.ts";
 import type { ObjectStore } from "./lib/storage.ts";
+import { createFileLinks } from "./lib/file-links.ts";
+import { fileRoutes, registerFilesHostGuard } from "./modules/attachments/routes.ts";
 import { viewRoutes } from "./modules/views/routes.ts";
 import { realtimeGateway } from "./modules/realtime/gateway.ts";
 import { messageRoutes } from "./modules/messages/routes.ts";
@@ -36,7 +38,7 @@ import { createApiTokenService } from "./modules/api-tokens/service.ts";
 
 export interface AppDeps {
   config: Pick<Config, "LOG_LEVEL" | "AUTH_DEV_MODE" | "APP_ORIGIN" | "ALLOWED_ORIGINS" | "COOKIE_SECURE" | "TRUST_PROXY" | "RATE_LIMIT_PER_MIN" | "RATE_LIMIT_IP_PER_MIN" | "RATE_LIMIT_AUTH_PER_MIN"> &
-    Partial<Pick<Config, "INGEST_PER_WORKSPACE_PER_MIN" | "INBOUND_EMAIL_DOMAIN">> &
+    Partial<Pick<Config, "INGEST_PER_WORKSPACE_PER_MIN" | "INBOUND_EMAIL_DOMAIN" | "FILES_ORIGIN" | "FILES_SIGNING_SECRET" | "NODE_ENV">> &
     Partial<Pick<Config, "GOOGLE_CLIENT_ID" | "GOOGLE_CLIENT_SECRET" | "GOOGLE_ISSUER" | "MICROSOFT_CLIENT_ID" | "MICROSOFT_CLIENT_SECRET" | "MICROSOFT_ISSUER">>;
   database: Database;
   email: EmailTransport;
@@ -86,6 +88,11 @@ export async function buildApp({ config, database, email, rateLimitStore = new M
   const auth = createAuthService({ db: database.db, email, appOrigin: new URL(config.APP_ORIGIN).origin });
   const limits = { perPrincipal: config.RATE_LIMIT_PER_MIN, perIp: config.RATE_LIMIT_IP_PER_MIN, authPerIp: config.RATE_LIMIT_AUTH_PER_MIN };
   registerSecurityHeaders(app, { https: config.COOKIE_SECURE });
+  // Attachment downloads (ADR-036): signed links to the separate files origin; the guard runs before every route.
+  const fileLinks = files && config.FILES_ORIGIN && config.FILES_SIGNING_SECRET
+    ? createFileLinks({ origin: config.FILES_ORIGIN, secret: config.FILES_SIGNING_SECRET, ...(now ? { now } : {}) })
+    : null;
+  if (fileLinks) registerFilesHostGuard(app, fileLinks);
   registerRateLimitBeforeAuth(app, limits, rateLimitStore, now);
   const apiTokens = createApiTokenService(database.db);
   registerAuth(app, { devMode: config.AUTH_DEV_MODE, sessions: auth, apiTokens, cookieSecure: config.COOKIE_SECURE, allowedOrigins: allowedOrigins(config) });
@@ -120,7 +127,8 @@ export async function buildApp({ config, database, email, rateLimitStore = new M
   await app.register(memberRoutes(database.db, { email, appOrigin: new URL(config.APP_ORIGIN).origin }));
   await app.register(apiTokenRoutes(database.db, apiTokens));
   await app.register(customerRoutes(database.db));
-  await app.register(issueRoutes(database.db));
+  await app.register(issueRoutes(database.db, { fileLinks, allowUnscanned: config.NODE_ENV !== "production" }));
+  if (fileLinks && files) await app.register(fileRoutes(files, fileLinks));
   await app.register(searchRoutes(database.db));
   await app.register(taxonomyRoutes(database.db));
   await app.register(viewRoutes(database.db));

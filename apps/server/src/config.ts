@@ -60,6 +60,9 @@ const ConfigSchema = z
     S3_REGION: z.string().min(1).max(50).default("auto"),
     ATTACHMENT_FS_DIR: z.string().min(1).optional(),
     ATTACHMENT_SCANNER: z.enum(["none", "clamav"]).default("none"),
+    /** Separate origin that serves attachment bytes (ADR-036, SEC-14) and the key that signs its short-lived links. */
+    FILES_ORIGIN: z.url().optional(),
+    FILES_SIGNING_SECRET: z.string().min(32, "use at least 32 random characters").max(200).optional(),
     CLAMD_HOST: z.string().min(1).default("127.0.0.1"),
     CLAMD_PORT: z.coerce.number().int().min(1).max(65535).default(3310),
     /** Google / Microsoft sign-in (T-101b, ADR-024). A provider is offered only when its client id and secret are set. */
@@ -106,6 +109,18 @@ const ConfigSchema = z
     }
     if (c.NODE_ENV === "production" && c.ATTACHMENT_STORAGE !== "none" && c.ATTACHMENT_SCANNER === "none") {
       ctx.addIssue({ code: "custom", path: ["ATTACHMENT_SCANNER"], message: "stored attachments must be virus-scanned in production; set ATTACHMENT_SCANNER=clamav" });
+    }
+    if (c.ATTACHMENT_STORAGE !== "none" && (!c.FILES_ORIGIN || !c.FILES_SIGNING_SECRET)) {
+      ctx.addIssue({ code: "custom", path: ["FILES_ORIGIN"], message: "attachment storage needs FILES_ORIGIN and FILES_SIGNING_SECRET (downloads are served from a separate origin)" });
+    }
+    if (c.FILES_ORIGIN) {
+      const files = new URL(c.FILES_ORIGIN);
+      if (allowedOrigins(c).some((o) => new URL(o).host === files.host)) {
+        ctx.addIssue({ code: "custom", path: ["FILES_ORIGIN"], message: "FILES_ORIGIN must be a different host from the app (files must never run on the app's origin)" });
+      }
+      if (c.NODE_ENV === "production" && files.protocol !== "https:") {
+        ctx.addIssue({ code: "custom", path: ["FILES_ORIGIN"], message: "FILES_ORIGIN must use https in production" });
+      }
     }
     if (c.NODE_ENV === "production" && !c.COOKIE_SECURE) {
       ctx.addIssue({ code: "custom", path: ["COOKIE_SECURE"], message: "cookies must be Secure in production" });

@@ -17,7 +17,8 @@ import { SavedViewsBar } from "./inbox-views.tsx";
 import type { SavedView } from "../lib/views.ts";
 import { activeFilterCount, BulkBar, BulkSummary, FILTER_KEYS, FilterChips, FilterPanel, type QueueFilters } from "./inbox-tools.tsx";
 import { errorMessage } from "../lib/api.ts";
-import { MessageBody } from "../components/MessageBody.tsx";
+import { MessageBody, shownImageIds } from "../components/MessageBody.tsx";
+import { AttachmentList } from "../components/AttachmentList.tsx";
 
 export interface InboxSearch extends QueueFilters { view?: ViewId; sort?: SortId; issue?: string; q?: string; saved?: string }
 
@@ -332,8 +333,9 @@ function TimelineRow({ item, memberName, undeliverable }: { item: TimelineItem; 
       </span>
       {m.meta && <MessageFlags meta={m.meta} />}
       <div className={`min-w-0 max-w-[85%] rounded-2xl px-3.5 py-2.5 text-sm [overflow-wrap:anywhere] ${internal ? "border border-dashed border-warn bg-warn-soft text-fg" : customer ? "border border-line bg-surface-2 text-fg" : "bg-primary text-primary-fg"}`}>
-        <MessageBody text={m.body.text} ast={m.body.ast} />
+        <MessageBody text={m.body.text} ast={m.body.ast} attachments={m.attachments ?? []} />
       </div>
+      <AttachmentList files={(m.attachments ?? []).filter((a) => !a.content_id || !shownImageIds(m.body.ast, m.attachments ?? []).has(a.content_id))} />
       {m.delivery_state === "failed" && m.meta?.delivery_error && (
         <p className="max-w-[85%] text-right text-[12px] text-danger">{m.meta.delivery_error} The customer did not receive this reply.</p>
       )}

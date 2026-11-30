@@ -24,7 +24,14 @@ export interface TimelineMessage {
   kind: "message"; id: string; created_at: string;
   message: { id: string; visibility: "public" | "internal"; direction: "in" | "out"; author: { type: string; id: string | null; name: string | null }; body: { text: string; ast?: unknown }; source: string; delivery_state: string | null;
     /** Channel facts (email): subject, sender_verified, automated_reason, spam, thread_unverified, attachments. */
-    meta?: MessageMeta };
+    meta?: MessageMeta;
+    /** Files of the message (ADR-036); links are short-lived and present only when the file is safe to serve. */
+    attachments?: Attachment[] };
+}
+export type AttachmentState = "pending" | "clean" | "infected" | "error" | "unscanned" | "not_stored";
+export interface Attachment {
+  id: string; name: string; size: number; declared_type: string; inline: boolean; content_id: string | null;
+  state: AttachmentState; detail: string | null; download_url: string | null; inline_url: string | null;
 }
 export interface MessageMeta {
   subject?: string; sender_verified?: boolean; automated?: boolean; automated_reason?: string; spam?: boolean; thread_unverified?: boolean;

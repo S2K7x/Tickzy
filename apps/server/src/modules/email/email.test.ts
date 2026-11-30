@@ -180,14 +180,15 @@ describe("inbound email → issues", () => {
     expect(autoMsg.issueId).toBe((await messageOf(originalId))!.issueId);
   });
 
-  it("deduplicates the same email delivered twice (Postmark retry with a new id) and keeps attachment metadata only", async () => {
+  it("deduplicates the same email delivered twice (Postmark retry with a new id); without storage only attachment metadata is kept", async () => {
     const p = mail({ Subject: "Logs attached", Attachments: [{ Name: "app.log", Content: "c2VjcmV0LWxvZw==", ContentType: "text/plain", ContentLength: 10, ContentID: "" }] });
     await deliver(p);
     const rfc = `<msg-${seq}@globex.com>`;
     await deliver({ ...p, MessageID: `${p.MessageID}-retry` });
     const all = await withWorkspace(t.database.db, { workspaceId: ws }, (tx) => tx.select().from(schema.messages).where(eq(schema.messages.externalId, rfc)));
     expect(all).toHaveLength(1);
-    expect(all[0]!.meta).toMatchObject({ attachments: [{ name: "app.log", type: "text/plain", size: 10, inline: false }], attachments_imported: false });
+    const files = await withWorkspace(t.database.db, { workspaceId: ws }, (tx) => tx.select().from(schema.attachments).where(eq(schema.attachments.messageId, all[0]!.id)));
+    expect(files.map((f) => [f.filename, f.mime, f.size, f.inline, f.scanState, f.objectKey])).toEqual([["app.log", "text/plain", 10, false, "not_stored", null]]);
     const stored = await t.owner.query("SELECT payload::text AS p FROM inbound_events WHERE provider_event_id = $1", [p.MessageID]);
     expect(stored.rows[0].p).not.toContain("c2VjcmV0LWxvZw==");
   });
@@ -196,7 +197,9 @@ describe("inbound email → issues", () => {
     const m = (await messageOf(`<msg-${seq}@globex.com>`))!;
     const tl = (await app.inject({ url: `/v1/issues/${m.issueId}/timeline`, headers: auth(alice, ws) })).json();
     const item = tl.data.find((x: { kind: string; id: string }) => x.kind === "message" && x.id === m.id);
-    expect(item.message.meta).toMatchObject({ sender_verified: true, attachments_imported: false });
+    expect(item.message.meta).toMatchObject({ sender_verified: true });
+    expect(item.message.attachments).toEqual([{ id: expect.stringMatching(/^att_/), name: "app.log", size: 10, declared_type: "text/plain", inline: false, content_id: null,
+      state: "not_stored", detail: "File storage is not configured.", download_url: null, inline_url: null }]);
   });
 
   it("mail for unknown or disabled addresses is acknowledged and dropped; other workspaces never see it", async () => {

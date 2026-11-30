@@ -1,27 +1,43 @@
 import { Fragment, type ReactNode } from "react";
 import { parseMessageDoc, type Block, type Inline } from "@tickzy/shared/message-ast";
+import type { Attachment } from "../lib/issues.ts";
+
+/** Resolves an email's `cid:` image to its imported attachment (ADR-036). */
+type Images = (cid: string) => Attachment | undefined;
 
 /**
  * A message body (ADR-035): the formatted tree when the channel provided a valid one, otherwise the plain text.
  * Rendered with React elements from the shared allowlist only — never an HTML string — so the strict CSP holds and
  * nothing in a customer's email can run, style the page or submit anything (threat model TM-7).
  */
-export function MessageBody({ text, ast }: { text: string; ast: unknown }) {
+export function MessageBody({ text, ast, attachments = [] }: { text: string; ast: unknown; attachments?: Attachment[] }) {
   const doc = parseMessageDoc(ast);
   if (!doc) return <div className="whitespace-pre-wrap">{text}</div>;
-  return <div className="flex flex-col gap-2">{blocks(doc.blocks)}</div>;
+  const images: Images = (cid) => attachments.find((a) => a.content_id === cid);
+  return <div className="flex flex-col gap-2">{blocks(doc.blocks, images)}</div>;
 }
 
-function blocks(list: Block[]): ReactNode {
+/** The content ids an email body shows as images (so the attachment list does not repeat them). */
+export function shownImageIds(ast: unknown, attachments: Attachment[]): Set<string> {
+  const doc = parseMessageDoc(ast);
+  const ids = new Set<string>();
+  if (!doc) return ids;
+  const walkInline = (l: Inline[]) => l.forEach((n) => { if (n.t === "img" && attachments.some((a) => a.content_id === n.cid && a.inline_url)) ids.add(n.cid); else if (n.t === "link") walkInline(n.c); });
+  const walk = (l: Block[]) => l.forEach((b) => { if (b.t === "p" || b.t === "h") walkInline(b.c); else if (b.t === "list") b.items.forEach(walk); else if (b.t === "quote") walk(b.c); });
+  walk(doc.blocks);
+  return ids;
+}
+
+function blocks(list: Block[], img: Images): ReactNode {
   return list.map((b, i) => {
     switch (b.t) {
-      case "p": return <p key={i}>{inlines(b.c)}</p>;
-      case "h": return <p key={i} className={`font-semibold ${b.level === 1 ? "text-base" : ""}`} role="heading" aria-level={b.level + 2}>{inlines(b.c)}</p>;
+      case "p": return <p key={i}>{inlines(b.c, img)}</p>;
+      case "h": return <p key={i} className={`font-semibold ${b.level === 1 ? "text-base" : ""}`} role="heading" aria-level={b.level + 2}>{inlines(b.c, img)}</p>;
       case "list": {
-        const items = b.items.map((it, j) => <li key={j} className="[&>div]:mt-1">{it.length === 1 && it[0]!.t === "p" ? inlines(it[0]!.c) : <div className="flex flex-col gap-1">{blocks(it)}</div>}</li>);
+        const items = b.items.map((it, j) => <li key={j} className="[&>div]:mt-1">{it.length === 1 && it[0]!.t === "p" ? inlines(it[0]!.c, img) : <div className="flex flex-col gap-1">{blocks(it, img)}</div>}</li>);
         return b.ordered ? <ol key={i} className="list-decimal pl-5">{items}</ol> : <ul key={i} className="list-disc pl-5">{items}</ul>;
       }
-      case "quote": return <blockquote key={i} className="flex flex-col gap-2 border-l-2 border-line pl-3 text-muted">{blocks(b.c)}</blockquote>;
+      case "quote": return <blockquote key={i} className="flex flex-col gap-2 border-l-2 border-line pl-3 text-muted">{blocks(b.c, img)}</blockquote>;
       // Focusable so keyboard users can scroll wide logs (WCAG 2.1.1, axe scrollable-region-focusable).
       case "pre": return <pre key={i} tabIndex={0} role="region" aria-label="Preformatted text" className="overflow-x-auto whitespace-pre rounded-md bg-bg px-2.5 py-2 font-mono text-[13px] focus-visible:outline-2 focus-visible:outline-primary">{b.v}</pre>;
       case "hr": return <hr key={i} className="border-line" />;
@@ -29,21 +45,30 @@ function blocks(list: Block[]): ReactNode {
   });
 }
 
-function inlines(list: Inline[]): ReactNode {
+function inlines(list: Inline[], img: Images): ReactNode {
   return list.map((n, i) => {
     switch (n.t) {
       case "text": return <Fragment key={i}>{marked(n.v, n.m ?? [])}</Fragment>;
       case "br": return <br key={i} />;
-      case "img":
+      case "img": {
+        const a = img(n.cid);
+        // Only byte-verified, virus-scanned images from the files origin are displayed (ADR-036).
+        if (a?.inline_url) return <img key={i} src={a.inline_url} alt={n.alt || a.name} className="my-1 block h-auto max-w-full rounded-md border border-line" loading="lazy" referrerPolicy="no-referrer" />;
         return (
-          <span key={i} className="mx-0.5 inline-block rounded border border-line px-1.5 text-[12px] text-muted" title="Images inside emails are not imported yet.">
-            Image{n.alt ? `: ${n.alt}` : ""} (not imported yet)
+          <span key={i} className="mx-0.5 inline-block rounded border border-line px-1.5 text-[12px] text-muted">
+            Image{n.alt ? `: ${n.alt}` : ""} ({a ? IMAGE_STATE[a.state] : "not imported"})
           </span>
         );
-      case "link": return <SafeLink key={i} href={n.href}>{inlines(n.c)}</SafeLink>;
+      }
+      case "link": return <SafeLink key={i} href={n.href}>{inlines(n.c, img)}</SafeLink>;
     }
   });
 }
+
+const IMAGE_STATE: Record<Attachment["state"], string> = {
+  pending: "scanning for viruses…", clean: "not displayable", unscanned: "not displayable", infected: "blocked: malware detected",
+  error: "not available: could not be scanned", not_stored: "not imported",
+};
 
 function marked(v: string, m: string[]): ReactNode {
   let node: ReactNode = v;

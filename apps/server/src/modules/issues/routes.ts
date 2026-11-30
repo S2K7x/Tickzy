@@ -4,7 +4,7 @@ import { z } from "zod";
 import { PRIORITIES, STATUS_CATEGORIES } from "@tickzy/shared";
 import { CHANNEL_KINDS, type Db } from "@tickzy/db";
 import { requireMember, WorkspaceHeader } from "../../http/auth.ts";
-import { createIssuesService, SORTS } from "./service.ts";
+import { createIssuesService, type IssuesServiceOptions, SORTS } from "./service.ts";
 
 const Ref = z.object({ ref: z.string().max(64) });
 const Id64 = z.string().max(64);
@@ -43,13 +43,19 @@ const TimelineItem = z.discriminatedUnion("kind", [
     body: z.object({ text: z.string(), ast: z.unknown() }), source: z.string(), delivery_state: z.string().nullable(), edited_at: z.string().nullable(),
     /** Channel facts (email: subject, sender_verified, automated_reason, spam, thread_unverified, attachments). */
     meta: z.record(z.string(), z.unknown()),
+    /** Files of the message (ADR-036). Links are short-lived and present only when the file is safe to serve. */
+    attachments: z.array(z.object({
+      id: z.string(), name: z.string(), size: z.number(), declared_type: z.string(), inline: z.boolean(), content_id: z.string().nullable(),
+      state: z.enum(["pending", "clean", "infected", "error", "unscanned", "not_stored"]), detail: z.string().nullable(),
+      download_url: z.string().nullable(), inline_url: z.string().nullable(),
+    })),
   }) }),
   z.object({ kind: z.literal("event"), id: z.string(), created_at: z.string(), event: z.object({ type: z.string(), actor: z.object({ type: z.string(), id: z.string().nullable() }), data: z.record(z.string(), z.unknown()) }) }),
 ]);
 
 /** Issues API (T-204, api-spec §1). Read: issues:read; write: issues:write. */
-export function issueRoutes(db: Db) {
-  const service = createIssuesService(db);
+export function issueRoutes(db: Db, opts: IssuesServiceOptions = {}) {
+  const service = createIssuesService(db, opts);
   return async function routes(app: FastifyInstance): Promise<void> {
     const r = app.withTypeProvider<ZodTypeProvider>();
 
