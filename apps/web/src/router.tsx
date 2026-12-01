@@ -15,6 +15,7 @@ import { SORTS, VIEWS } from "./lib/issues.ts";
 import { SettingsLayout } from "./pages/settings/SettingsLayout.tsx";
 import { Members } from "./pages/settings/Members.tsx";
 import { ApiTokens } from "./pages/settings/ApiTokens.tsx";
+import { EmailSettings } from "./pages/settings/EmailSettings.tsx";
 import { useCurrentWorkspace, useSession, useSignOut } from "./lib/session.ts";
 import { useTheme } from "./theme.ts";
 
@@ -103,6 +104,7 @@ const routeTree = rootRoute.addChildren([
     createRoute({ getParentRoute: () => settingsRoute, path: "/", component: () => <Navigate to="/settings/members" replace /> }),
     createRoute({ getParentRoute: () => settingsRoute, path: "members", component: Members }),
     createRoute({ getParentRoute: () => settingsRoute, path: "api-tokens", component: ApiTokens }),
+    createRoute({ getParentRoute: () => settingsRoute, path: "email", component: EmailSettings }),
   ]),
   createRoute({
     getParentRoute: () => rootRoute,

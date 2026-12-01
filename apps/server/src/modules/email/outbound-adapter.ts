@@ -3,6 +3,7 @@ import { schema, withWorkspace, type Db } from "@tickzy/db";
 import { PermanentDeliveryError, type ChannelAdapter, type DeliveryResult, type OutboundMessage } from "../messages/delivery.ts";
 import { oneLine, type PostmarkClient } from "../../lib/postmark.ts";
 import { randomBase32 } from "../../lib/tokens.ts";
+import { verifiedSender } from "./sending-domain.ts";
 
 /**
  * Email replies (T-303a, ADR-034): an agent's public reply on an email conversation is sent through Postmark.
@@ -11,15 +12,15 @@ import { randomBase32 } from "../../lib/tokens.ts";
  *   message, References = the thread's message ids (last 20), Subject "Re: <original subject>".
  * - Reply-To: `<forwarding address local part>+<reply token>@<inbound domain>` so the customer's answer comes back
  *   through inbound email and is threaded by the unguessable token (ADR-033).
- * - From: the operator's verified sender address with "<agent> at <workspace>" as display name. Per-workspace custom
- *   sending domains are T-303b.
+ * - From: "<agent> at <workspace>" on the workspace's own sending domain once Postmark has verified its DKIM record
+ *   (T-303b-1, ADR-037), otherwise on the operator's verified sender. An unverified domain is never used.
  */
 export interface EmailAdapterOptions { db: Db; client: PostmarkClient; fromAddress: string; inboundDomain: string }
 
 const display = (s: string) => oneLine(s).replace(/["\\<>]/g, "").slice(0, 120);
 
 export function emailDeliveryAdapter(opts: EmailAdapterOptions): ChannelAdapter {
-  const fromDomain = opts.fromAddress.slice(opts.fromAddress.lastIndexOf("@") + 1);
+  const operatorDomain = opts.fromAddress.slice(opts.fromAddress.lastIndexOf("@") + 1);
   return {
     kind: "email",
     async deliver(msg: OutboundMessage): Promise<DeliveryResult> {
@@ -49,19 +50,21 @@ export function emailDeliveryAdapter(opts: EmailAdapterOptions): ChannelAdapter 
           token = randomBase32(20);
           await tx.update(schema.conversations).set({ replyToken: token }).where(eq(schema.conversations.id, conversation.id));
         }
-        return { to: identity.key, refs: thread.map((m) => m.id!).filter((id) => /^<[^<>\s]{1,300}>$/.test(id)), inReplyTo: lastInbound.externalId, subject, author, workspace: ws?.name ?? "Support", endpoint, token };
+        const sender = await verifiedSender(tx);
+        return { sender, to: identity.key, refs: thread.map((m) => m.id!).filter((id) => /^<[^<>\s]{1,300}>$/.test(id)), inReplyTo: lastInbound.externalId, subject, author, workspace: ws?.name ?? "Support", endpoint, token };
       });
 
       const local = prepared.endpoint?.externalId.split("@")[0];
       if (!local) throw new PermanentDeliveryError("This conversation has no forwarding address to receive the customer's answer.");
-      const messageIdHeader = `<${msg.messageId}@${fromDomain}>`;
+      const fromAddress = prepared.sender?.address ?? opts.fromAddress;
+      const messageIdHeader = `<${msg.messageId}@${prepared.sender?.domain ?? operatorDomain}>`;
       const who = prepared.author?.name || prepared.author?.email?.split("@")[0] || "Support";
       const subject = prepared.subject ? `Re: ${prepared.subject}` : `Re: your message to ${prepared.workspace}`;
       const headers = [{ Name: "Message-ID", Value: messageIdHeader }];
       if (prepared.inReplyTo && /^<[^<>\s]{1,300}>$/.test(prepared.inReplyTo)) headers.push({ Name: "In-Reply-To", Value: prepared.inReplyTo });
       if (prepared.refs.length) headers.push({ Name: "References", Value: prepared.refs.slice(-20).join(" ") });
       const sent = await opts.client.send({
-        From: `"${display(who)} at ${display(prepared.workspace)}" <${opts.fromAddress}>`,
+        From: `"${display(who)} at ${display(prepared.workspace)}" <${fromAddress}>`,
         To: prepared.to,
         ReplyTo: `${local}+${prepared.token}@${opts.inboundDomain}`,
         Subject: subject,

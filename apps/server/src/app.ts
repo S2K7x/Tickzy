@@ -28,6 +28,7 @@ import { ingestRoutes } from "./modules/ingest/routes.ts";
 import { emailRoutes } from "./modules/email/routes.ts";
 import { createIngestRegistry, type IngestRegistry } from "./modules/ingest/channel.ts";
 import type { ObjectStore } from "./lib/storage.ts";
+import type { PostmarkAccountClient } from "./lib/postmark-account.ts";
 import { createFileLinks } from "./lib/file-links.ts";
 import { fileRoutes, registerFilesHostGuard } from "./modules/attachments/routes.ts";
 import { viewRoutes } from "./modules/views/routes.ts";
@@ -38,7 +39,7 @@ import { createApiTokenService } from "./modules/api-tokens/service.ts";
 
 export interface AppDeps {
   config: Pick<Config, "LOG_LEVEL" | "AUTH_DEV_MODE" | "APP_ORIGIN" | "ALLOWED_ORIGINS" | "COOKIE_SECURE" | "TRUST_PROXY" | "RATE_LIMIT_PER_MIN" | "RATE_LIMIT_IP_PER_MIN" | "RATE_LIMIT_AUTH_PER_MIN"> &
-    Partial<Pick<Config, "INGEST_PER_WORKSPACE_PER_MIN" | "INBOUND_EMAIL_DOMAIN" | "FILES_ORIGIN" | "FILES_SIGNING_SECRET" | "NODE_ENV">> &
+    Partial<Pick<Config, "INGEST_PER_WORKSPACE_PER_MIN" | "INBOUND_EMAIL_DOMAIN" | "FILES_ORIGIN" | "FILES_SIGNING_SECRET" | "NODE_ENV" | "EMAIL_FROM_ADDRESS">> &
     Partial<Pick<Config, "GOOGLE_CLIENT_ID" | "GOOGLE_CLIENT_SECRET" | "GOOGLE_ISSUER" | "MICROSOFT_CLIENT_ID" | "MICROSOFT_CLIENT_SECRET" | "MICROSOFT_ISSUER">>;
   database: Database;
   email: EmailTransport;
@@ -47,6 +48,8 @@ export interface AppDeps {
   channels?: DeliveryRegistry;
   /** Inbound channels (T-301); none until the first channel ships (email T-302, Slack T-305). */
   ingest?: IngestRegistry;
+  /** Postmark account API for custom sending domains (ADR-037); null → the feature is unavailable. */
+  postmarkAccount?: PostmarkAccountClient | null;
   /** Attachment object storage (ADR-036); null → files are recorded as not stored. */
   files?: ObjectStore | null;
   /** Which surfaces this process serves (process roles, architecture §3). Default: both. */
@@ -56,7 +59,7 @@ export interface AppDeps {
   now?: () => number;
 }
 
-export async function buildApp({ config, database, email, rateLimitStore = new MemoryRateLimitStore(), now, channels = createDeliveryRegistry(), ingest = createIngestRegistry(), files = null, surfaces = {}, realtimeSweepMs }: AppDeps): Promise<FastifyInstance> {
+export async function buildApp({ config, database, email, rateLimitStore = new MemoryRateLimitStore(), now, channels = createDeliveryRegistry(), ingest = createIngestRegistry(), files = null, postmarkAccount = null, surfaces = {}, realtimeSweepMs }: AppDeps): Promise<FastifyInstance> {
   const serveApi = surfaces.api ?? true;
   const serveIngest = surfaces.ingest ?? true;
   const app = Fastify({
@@ -132,7 +135,7 @@ export async function buildApp({ config, database, email, rateLimitStore = new M
   await app.register(searchRoutes(database.db));
   await app.register(taxonomyRoutes(database.db));
   await app.register(viewRoutes(database.db));
-  await app.register(emailRoutes(database.db, { inboundDomain: config.INBOUND_EMAIL_DOMAIN }));
+  await app.register(emailRoutes(database.db, { inboundDomain: config.INBOUND_EMAIL_DOMAIN, postmarkAccount, operatorDomains: [config.INBOUND_EMAIL_DOMAIN, config.EMAIL_FROM_ADDRESS?.split("@")[1]].filter((d): d is string => !!d) }));
   const realtime = realtimeGateway({
     db: database.db, pool: database.pool, sessions: auth, allowedOrigins: allowedOrigins(config),
     log: (msg, err) => app.log.error({ err }, msg), ...(realtimeSweepMs ? { sweepMs: realtimeSweepMs } : {}),

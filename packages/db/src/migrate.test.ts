@@ -35,6 +35,7 @@ describe("migrations", () => {
       "messages",
       "outbox",
       "saved_views",
+      "sending_domains",
       "sessions",
       "statuses",
       "team_members",

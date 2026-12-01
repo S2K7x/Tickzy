@@ -4,6 +4,15 @@ import { z } from "zod";
 import type { Db } from "@tickzy/db";
 import { requireMember, WorkspaceHeader } from "../../http/auth.ts";
 import { createEmailAddressService } from "./service.ts";
+import { createSendingDomainService } from "./sending-domain.ts";
+import type { PostmarkAccountClient } from "../../lib/postmark-account.ts";
+
+const SendingDomain = z.object({
+  id: z.string(), domain: z.string(), from_address: z.string(), status: z.enum(["pending", "verified"]),
+  dns_records: z.array(z.object({ type: z.enum(["TXT", "CNAME"]), host: z.string(), value: z.string(), purpose: z.enum(["dkim", "return_path"]), verified: z.boolean() })),
+  last_checked_at: z.string().nullable(), verified_at: z.string().nullable(), created_at: z.string(),
+});
+const LocalPart = z.string().trim().min(1).max(64);
 
 const TYPES = ["customer", "community", "internal", "triage"] as const;
 const Address = z.object({
@@ -12,8 +21,9 @@ const Address = z.object({
 });
 
 /** Forwarding addresses for inbound email (T-302a). Admins only (channels:manage). */
-export function emailRoutes(db: Db, opts: { inboundDomain: string | undefined }) {
+export function emailRoutes(db: Db, opts: { inboundDomain: string | undefined; postmarkAccount?: PostmarkAccountClient | null; operatorDomains?: string[] }) {
   const service = createEmailAddressService(db, opts.inboundDomain);
+  const domains = createSendingDomainService(db, { client: opts.postmarkAccount ?? null, operatorDomains: opts.operatorDomains ?? [] });
   return async function routes(app: FastifyInstance): Promise<void> {
     const r = app.withTypeProvider<ZodTypeProvider>();
     r.get("/v1/channels/email/addresses", {
@@ -31,5 +41,24 @@ export function emailRoutes(db: Db, opts: { inboundDomain: string | undefined })
           .strict().refine((b) => Object.keys(b).length > 0, "empty patch"),
         response: { 200: Address } },
     }, async (req) => service.update(await requireMember(db, req, "channels:manage"), req.params.id, req.body));
+
+    // Custom sending domain (T-303b-1, ADR-037).
+    r.get("/v1/channels/email/sending-domain", {
+      schema: { tags: ["channels"], summary: "The workspace's sending domain and the DNS records to publish; `configured` is false when the server cannot register domains", headers: WorkspaceHeader,
+        response: { 200: z.object({ configured: z.boolean(), domain: SendingDomain.nullable() }) } },
+    }, async (req) => domains.get(await requireMember(db, req, "channels:manage")));
+    r.post("/v1/channels/email/sending-domain", {
+      schema: { tags: ["channels"], summary: "Add a sending domain (registered with the email provider; replies use it once DKIM is verified)", headers: WorkspaceHeader,
+        body: z.object({ domain: z.string().trim().min(3).max(253), from_local_part: LocalPart.optional() }).strict(), response: { 201: SendingDomain } },
+    }, async (req, reply) => reply.code(201).send(await domains.create(await requireMember(db, req, "channels:manage"), req.body)));
+    r.post("/v1/channels/email/sending-domain/verify", {
+      schema: { tags: ["channels"], summary: "Check the DNS records now", headers: WorkspaceHeader, response: { 200: SendingDomain } },
+    }, async (req) => domains.verify(await requireMember(db, req, "channels:manage")));
+    r.patch("/v1/channels/email/sending-domain", {
+      schema: { tags: ["channels"], summary: "Change the address replies come from", headers: WorkspaceHeader, body: z.object({ from_local_part: LocalPart }).strict(), response: { 200: SendingDomain } },
+    }, async (req) => domains.update(await requireMember(db, req, "channels:manage"), req.body));
+    r.delete("/v1/channels/email/sending-domain", {
+      schema: { tags: ["channels"], summary: "Remove the sending domain (replies go back to the default sender)", headers: WorkspaceHeader },
+    }, async (req, reply) => { await domains.remove(await requireMember(db, req, "channels:manage")); return reply.code(204).send(); });
   };
 }

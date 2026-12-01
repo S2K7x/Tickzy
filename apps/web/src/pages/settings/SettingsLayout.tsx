@@ -2,11 +2,12 @@ import { Link, Outlet } from "@tanstack/react-router";
 
 const SECTIONS = [
   { to: "/settings/members", label: "Members & roles" },
+  { to: "/settings/email", label: "Email" },
   { to: "/settings/api-tokens", label: "API tokens" },
 ] as const;
 
 const LATER = [
-  { label: "Channels", milestone: "M3" },
+  { label: "Slack & chat widget", milestone: "M3" },
   { label: "Business hours & SLAs", milestone: "M4" },
   { label: "AI", milestone: "M5" },
 ];

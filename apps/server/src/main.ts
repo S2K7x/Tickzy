@@ -9,6 +9,7 @@ import { createIngestRegistry } from "./modules/ingest/channel.ts";
 import { postmarkInboundChannel } from "./modules/email/inbound-channel.ts";
 import { emailDeliveryAdapter } from "./modules/email/outbound-adapter.ts";
 import { createPostmarkClient, PostmarkEmailTransport } from "./lib/postmark.ts";
+import { createPostmarkAccountClient } from "./lib/postmark-account.ts";
 import { searchIndexAvailable } from "./modules/search/service.ts";
 import { createFsStore, createS3Store, type ObjectStore } from "./lib/storage.ts";
 import { createClamdScanner } from "./lib/scanner.ts";
@@ -48,6 +49,8 @@ const ingest = createIngestRegistry([
 ]);
 const app = await buildApp({
   config, database, email: emailTransport, channels, ingest, files: fileStore,
+  // Custom sending domains need the account token and outbound email (replies) to be useful.
+  postmarkAccount: postmark && config.POSTMARK_ACCOUNT_TOKEN ? createPostmarkAccountClient({ accountToken: config.POSTMARK_ACCOUNT_TOKEN, baseUrl: config.POSTMARK_API_URL }) : null,
   surfaces: { api: roleArg === "api" || roleArg === "all", ingest: roleArg === "ingest" || roleArg === "all" },
 });
 // ADR-028: without the tickzy_system role, search stays correct but scans instead of using its index.

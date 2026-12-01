@@ -23,6 +23,8 @@ const ConfigSchema = z
     POSTMARK_SERVER_TOKEN: z.string().min(10).max(200).optional(),
     /** Postmark API base (tests point it at a fake); https required in production. */
     POSTMARK_API_URL: z.url().default("https://api.postmarkapp.com"),
+    /** Account-level token for the Domains API (custom sending domains, T-303b-1). Never sent by the sending path. */
+    POSTMARK_ACCOUNT_TOKEN: z.string().min(10).max(200).optional(),
     /** Verified sender address (a confirmed Postmark sender signature/domain) for system email and replies. */
     EMAIL_FROM_ADDRESS: z.email().optional(),
     EMAIL_FROM_NAME: z.string().trim().min(1).max(80).default("Tickzy"),

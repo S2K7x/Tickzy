@@ -348,6 +348,24 @@ export const channelEndpoints = pgTable("channel_endpoints", {
   updatedAt: ts("updated_at").notNull().defaultNow(),
 });
 
+/** A workspace's own email sending domain (0018, ADR-037); used for replies only once DKIM is verified. */
+export const sendingDomains = pgTable("sending_domains", {
+  id: text("id").primaryKey(),
+  workspaceId: text("workspace_id").notNull(),
+  domain: text("domain").notNull(),
+  fromLocalPart: text("from_local_part").notNull().default("support"),
+  providerDomainId: bigint("provider_domain_id", { mode: "number" }).notNull(),
+  dkimHost: text("dkim_host"),
+  dkimValue: text("dkim_value"),
+  dkimVerified: boolean("dkim_verified").notNull().default(false),
+  returnPathDomain: text("return_path_domain"),
+  returnPathCname: text("return_path_cname"),
+  returnPathVerified: boolean("return_path_verified").notNull().default(false),
+  lastCheckedAt: ts("last_checked_at"),
+  verifiedAt: ts("verified_at"),
+  createdAt: ts("created_at").notNull().defaultNow(),
+});
+
 export const inboundEvents = pgTable("inbound_events", {
   id: text("id").primaryKey(),
   workspaceId: text("workspace_id").notNull(),
