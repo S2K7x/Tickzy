@@ -5,5 +5,15 @@ packages:
 # Security overrides (T-112): force patched versions of transitive dependencies. Remove an entry once every
 # dependant's own range resolves to a patched version. Pin versions released ≥ 2 weeks ago.
 overrides:
-  # GHSA-96hv-2xvq-fx4p (high, memory-exhaustion DoS) and GHSA-58qx-3vcg-4xpx — via @fastify/websocket (realtime).
-  ws: 8.22.2
+  # GHSA-96hv-2xvq-fx4p (high, memory-exhaustion DoS), GHSA-58qx-3vcg-4xpx and GHSA-37g9-w4hg-h9qr (high, memory
+  # exhaustion via unbounded automatic pongs; fixed in 8.23.0, released 2026-11-12) — via @fastify/websocket (realtime).
+  ws: 8.23.0
+
+# Audit exceptions: only with a reason and a removal date (ADR-030; founder decision 2026-12-02). Keep this list empty
+# whenever possible.
+auditConfig:
+  ignoreGhsas:
+    # cross-spawn <7.1.0 command injection when spawning batch files ON WINDOWS. Reaches us only through eslint (a dev
+    # tool; dev and CI run on Linux, nothing ships it). The fix (7.1.x) was published 2026-11-28 — younger than our
+    # 2-week pinning rule. REMOVE on/after 2026-12-12: add `cross-spawn: 7.1.2` to overrides instead.
+    - GHSA-ghv9-86vm-4v8m

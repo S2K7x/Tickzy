@@ -83,8 +83,8 @@ Bugs found by verification and fixed in T-105: verify page re-POSTed an empty to
 
 Total: **579 tests passing** locally (`pnpm test`): shared 57 · db 25 · server 396 (+2 skipped unless real S3/clamd are running) · web 101. Browser suites: start the server with `RATE_LIMIT_AUTH_PER_MIN=1000` as ADR-023 prescribes (all local traffic comes from 127.0.0.1; with the default limit, many sign-ups in a row are refused by design — the earlier "flaky" timeouts); then all 13 scripts pass back-to-back — plus real-browser scripts incl. `e2e-realtime.cjs` (last run green after T-101b; shared helpers in `apps/web/scripts/e2e-lib.cjs`). CI (lint, typecheck, tests with Postgres) green on GitHub.
 
-## Blocked
-- **`pnpm audit:deps` fails (since 2026-11-29):** critical GHSA-ghv9-86vm-4v8m in `cross-spawn` <7.1.0 (Windows-only command injection; reaches us only via eslint, a dev tool). The fix (7.1.x) is younger than the 2-week pinning rule (T-112). Founder decision needed: override to 7.1.2 now, a dated audit exception until 2026-12-12, or wait. CI fails on the audit step until then.
+## Dated exceptions
+- **Until 2026-12-12:** audit exception for GHSA-ghv9-86vm-4v8m (`cross-spawn` <7.1.0, Windows-only, reaches us only via eslint) in `pnpm-workspace.yaml` (founder decision 2026-12-02). On/after 2026-12-12: remove it and add `cross-spawn: 7.1.2` to the overrides.
 
 ## Written but NOT yet verified
 - Google/Microsoft sign-in against the **real** providers: needs OAuth apps registered by the founder (`docs/operations/sign-in-providers.md`); `xms_edov` availability on the Entra app is an open item.
