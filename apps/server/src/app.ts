@@ -30,6 +30,10 @@ import { createIngestRegistry, type IngestRegistry } from "./modules/ingest/chan
 import type { ObjectStore } from "./lib/storage.ts";
 import type { PostmarkAccountClient } from "./lib/postmark-account.ts";
 import { createFileLinks } from "./lib/file-links.ts";
+import { createVault, localKeyWrapper, parseKeyring } from "./lib/vault.ts";
+import { createSlackApi, type SlackApi } from "./lib/slack-api.ts";
+import { createSlackService } from "./modules/slack/service.ts";
+import { slackRoutes } from "./modules/slack/routes.ts";
 import { fileRoutes, registerFilesHostGuard } from "./modules/attachments/routes.ts";
 import { viewRoutes } from "./modules/views/routes.ts";
 import { realtimeGateway } from "./modules/realtime/gateway.ts";
@@ -39,7 +43,7 @@ import { createApiTokenService } from "./modules/api-tokens/service.ts";
 
 export interface AppDeps {
   config: Pick<Config, "LOG_LEVEL" | "AUTH_DEV_MODE" | "APP_ORIGIN" | "ALLOWED_ORIGINS" | "COOKIE_SECURE" | "TRUST_PROXY" | "RATE_LIMIT_PER_MIN" | "RATE_LIMIT_IP_PER_MIN" | "RATE_LIMIT_AUTH_PER_MIN"> &
-    Partial<Pick<Config, "INGEST_PER_WORKSPACE_PER_MIN" | "INBOUND_EMAIL_DOMAIN" | "FILES_ORIGIN" | "FILES_SIGNING_SECRET" | "NODE_ENV" | "EMAIL_FROM_ADDRESS">> &
+    Partial<Pick<Config, "INGEST_PER_WORKSPACE_PER_MIN" | "INBOUND_EMAIL_DOMAIN" | "FILES_ORIGIN" | "FILES_SIGNING_SECRET" | "NODE_ENV" | "EMAIL_FROM_ADDRESS" | "SLACK_CLIENT_ID" | "SLACK_CLIENT_SECRET" | "SLACK_API_URL" | "TOKEN_ENCRYPTION_KEYS">> &
     Partial<Pick<Config, "GOOGLE_CLIENT_ID" | "GOOGLE_CLIENT_SECRET" | "GOOGLE_ISSUER" | "MICROSOFT_CLIENT_ID" | "MICROSOFT_CLIENT_SECRET" | "MICROSOFT_ISSUER">>;
   database: Database;
   email: EmailTransport;
@@ -48,6 +52,8 @@ export interface AppDeps {
   channels?: DeliveryRegistry;
   /** Inbound channels (T-301); none until the first channel ships (email T-302, Slack T-305). */
   ingest?: IngestRegistry;
+  /** Slack Web API (tests inject a fake); default: built from SLACK_CLIENT_ID/SECRET + SLACK_API_URL. */
+  slackApi?: SlackApi | null;
   /** Postmark account API for custom sending domains (ADR-037); null → the feature is unavailable. */
   postmarkAccount?: PostmarkAccountClient | null;
   /** Attachment object storage (ADR-036); null → files are recorded as not stored. */
@@ -59,7 +65,7 @@ export interface AppDeps {
   now?: () => number;
 }
 
-export async function buildApp({ config, database, email, rateLimitStore = new MemoryRateLimitStore(), now, channels = createDeliveryRegistry(), ingest = createIngestRegistry(), files = null, postmarkAccount = null, surfaces = {}, realtimeSweepMs }: AppDeps): Promise<FastifyInstance> {
+export async function buildApp({ config, database, email, rateLimitStore = new MemoryRateLimitStore(), now, channels = createDeliveryRegistry(), ingest = createIngestRegistry(), files = null, postmarkAccount = null, slackApi, surfaces = {}, realtimeSweepMs }: AppDeps): Promise<FastifyInstance> {
   const serveApi = surfaces.api ?? true;
   const serveIngest = surfaces.ingest ?? true;
   const app = Fastify({
@@ -132,6 +138,12 @@ export async function buildApp({ config, database, email, rateLimitStore = new M
   await app.register(customerRoutes(database.db));
   await app.register(issueRoutes(database.db, { fileLinks, allowUnscanned: config.NODE_ENV !== "production" }));
   if (fileLinks && files) await app.register(fileRoutes(files, fileLinks));
+  // Slack (T-304a, ADR-038).
+  const vault = config.TOKEN_ENCRYPTION_KEYS ? createVault(localKeyWrapper(parseKeyring(config.TOKEN_ENCRYPTION_KEYS))) : null;
+  const slack = slackApi !== undefined ? slackApi
+    : config.SLACK_CLIENT_ID && config.SLACK_CLIENT_SECRET ? createSlackApi({ clientId: config.SLACK_CLIENT_ID, clientSecret: config.SLACK_CLIENT_SECRET, baseUrl: config.SLACK_API_URL }) : null;
+  const slackService = createSlackService({ db: database.db, api: slack, vault, clientId: config.SLACK_CLIENT_ID, redirectUri: `${publicOrigin}/v1/channels/slack/oauth/callback`, ...(now ? { now } : {}) });
+  await app.register(slackRoutes(database.db, slackService, { cookieSecure: config.COOKIE_SECURE, publicOrigin }));
   await app.register(searchRoutes(database.db));
   await app.register(taxonomyRoutes(database.db));
   await app.register(viewRoutes(database.db));

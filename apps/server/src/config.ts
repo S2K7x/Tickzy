@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { parseKeyring } from "./lib/vault.ts";
 
 const ConfigSchema = z
   .object({
@@ -67,6 +68,15 @@ const ConfigSchema = z
     FILES_SIGNING_SECRET: z.string().min(32, "use at least 32 random characters").max(200).optional(),
     CLAMD_HOST: z.string().min(1).default("127.0.0.1"),
     CLAMD_PORT: z.coerce.number().int().min(1).max(65535).default(3310),
+    /**
+     * Slack app (T-304, ADR-038): OAuth client of the operator's Slack app; the signing secret verifies events (T-305).
+     * Provider tokens are envelope-encrypted with TOKEN_ENCRYPTION_KEYS (`kid:base64-32-bytes,…`, first = current).
+     */
+    SLACK_CLIENT_ID: z.string().min(5).max(100).optional(),
+    SLACK_CLIENT_SECRET: z.string().min(10).max(200).optional(),
+    SLACK_SIGNING_SECRET: z.string().min(10).max(200).optional(),
+    SLACK_API_URL: z.url().default("https://slack.com"),
+    TOKEN_ENCRYPTION_KEYS: z.string().min(10).max(4000).optional(),
     /** Google / Microsoft sign-in (T-101b, ADR-024). A provider is offered only when its client id and secret are set. */
     GOOGLE_CLIENT_ID: z.string().optional(),
     GOOGLE_CLIENT_SECRET: z.string().optional(),
@@ -123,6 +133,18 @@ const ConfigSchema = z
       if (c.NODE_ENV === "production" && files.protocol !== "https:") {
         ctx.addIssue({ code: "custom", path: ["FILES_ORIGIN"], message: "FILES_ORIGIN must use https in production" });
       }
+    }
+    if (!!c.SLACK_CLIENT_ID !== !!c.SLACK_CLIENT_SECRET) {
+      ctx.addIssue({ code: "custom", path: ["SLACK_CLIENT_ID"], message: "set SLACK_CLIENT_ID and SLACK_CLIENT_SECRET together" });
+    }
+    if (c.SLACK_CLIENT_ID && !c.TOKEN_ENCRYPTION_KEYS) {
+      ctx.addIssue({ code: "custom", path: ["TOKEN_ENCRYPTION_KEYS"], message: "Slack needs TOKEN_ENCRYPTION_KEYS (provider tokens are stored encrypted)" });
+    }
+    if (c.TOKEN_ENCRYPTION_KEYS) {
+      try { parseKeyring(c.TOKEN_ENCRYPTION_KEYS); } catch (err) { ctx.addIssue({ code: "custom", path: ["TOKEN_ENCRYPTION_KEYS"], message: (err as Error).message }); }
+    }
+    if (c.NODE_ENV === "production" && !c.SLACK_API_URL.startsWith("https://")) {
+      ctx.addIssue({ code: "custom", path: ["SLACK_API_URL"], message: "SLACK_API_URL must use https in production" });
     }
     if (c.NODE_ENV === "production" && !c.COOKIE_SECURE) {
       ctx.addIssue({ code: "custom", path: ["COOKIE_SECURE"], message: "cookies must be Secure in production" });
