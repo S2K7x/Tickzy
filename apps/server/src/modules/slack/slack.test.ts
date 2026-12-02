@@ -18,6 +18,7 @@ const BOT_TOKEN = `xoxb-${"7".repeat(12)}-${"8".repeat(12)}-SecretPart${randomBy
 
 // Fake Slack: oauth.v2.access answers per the code; records every call.
 const calls: { method: string; auth: string | undefined; form: Record<string, string> }[] = [];
+let slackMode: "normal" | "ratelimited" | "revoked" = "normal";
 const fake = http.createServer((req, res) => {
   let raw = "";
   req.on("data", (c) => (raw += c));
@@ -34,6 +35,18 @@ const fake = http.createServer((req, res) => {
       return send({ ok: true, access_token: BOT_TOKEN, token_type: "bot", scope: "channels:read,chat:write", bot_user_id: "U0BOT", app_id: "A0APP", team, enterprise: null, authed_user: { id: "U0ADMIN" } });
     }
     if (method === "apps.uninstall") return send({ ok: true });
+    if (method === "conversations.list") {
+      calls.at(-1)!.form = Object.fromEntries(new URL(req.url!, "http://x").searchParams);
+      if (slackMode === "ratelimited") { res.writeHead(429, { "retry-after": "17" }); return res.end(); }
+      if (slackMode === "revoked") return send({ ok: false, error: "token_revoked" });
+      if (req.headers.authorization !== `Bearer ${BOT_TOKEN}`) return send({ ok: false, error: "invalid_auth" });
+      const page1 = [{ id: "C0SHARED", name: "acme-support", is_private: false, is_member: true, is_ext_shared: true },
+        { id: "C0ARCHIVED", name: "old", is_archived: true, is_member: true }];
+      const page2 = [{ id: "G0PRIVATE", name: "support-team", is_private: true, is_member: true, is_ext_shared: false },
+        { id: "C0GENERAL", name: "general", is_private: false, is_member: false, is_ext_shared: false }];
+      const second = new URL(req.url!, "http://x").searchParams.get("cursor") === "page2";
+      return send({ ok: true, channels: second ? page2 : page1, response_metadata: { next_cursor: second ? "" : "page2" } });
+    }
     send({ ok: false, error: "unknown_method" });
   });
 });
@@ -196,3 +209,77 @@ describe("Slack install (T-304a)", () => {
     expect(() => loadConfig({ ...base, SLACK_CLIENT_ID: CLIENT_ID, SLACK_CLIENT_SECRET: CLIENT_SECRET, TOKEN_ENCRYPTION_KEYS: KEYS })).not.toThrow();
   });
 });
+
+describe("Slack channels (T-304b)", () => {
+  const list = (who = alice) => app.inject({ url: "/v1/channels/slack/channels", headers: auth(who, ws2) });
+  const put = (channels: unknown[], who = alice) => app.inject({ method: "PATCH", url: "/v1/channels/slack/channels", headers: auth(who, ws2), payload: { channels } });
+  let account = "";
+
+  it("lists the channels Slack shows the bot (all pages, archived hidden), with the stored token", async () => {
+    expect((await list(bob)).statusCode).toBe(404); // not a member of this workspace
+    await t.owner.query("INSERT INTO memberships (id, workspace_id, user_id, role) VALUES ($1, $2, $3, 'agent')", [newId("membership"), ws2, bob]);
+    expect((await list(bob)).statusCode).toBe(403); // a member, but not an admin
+    const res = await list();
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ truncated: false, data: [
+      { slack_channel_id: "C0SHARED", name: "acme-support", is_private: false, is_member: true, is_ext_shared: true, endpoint: null },
+      { slack_channel_id: "C0GENERAL", name: "general", is_private: false, is_member: false, is_ext_shared: false, endpoint: null },
+      { slack_channel_id: "G0PRIVATE", name: "support-team", is_private: true, is_member: true, is_ext_shared: false, endpoint: null },
+    ] });
+    const listCalls = calls.filter((c) => c.method === "conversations.list");
+    expect(listCalls.at(-1)!.auth).toBe(`Bearer ${BOT_TOKEN}`);
+    expect(listCalls.at(-1)!.form).toMatchObject({ types: "public_channel,private_channel", exclude_archived: "true", cursor: "page2" });
+  });
+
+  it("enables channels in bulk with a type and customer account; names come from Slack; audited", async () => {
+    account = (await app.inject({ method: "POST", url: "/v1/accounts", headers: auth(alice, ws2), payload: { name: "Acme Inc" } })).json().id;
+    const res = await put([
+      { slack_channel_id: "C0SHARED", enabled: true, endpoint_type: "customer", default_account_id: account },
+      { slack_channel_id: "G0PRIVATE", enabled: true, endpoint_type: "internal" },
+    ]);
+    expect(res.statusCode).toBe(200);
+    const data = res.json().data;
+    expect(data[0]).toMatchObject({ slack_channel_id: "C0SHARED", endpoint: { endpoint_type: "customer", default_account_id: account, status: "active" } });
+    expect(data.find((c: { slack_channel_id: string }) => c.slack_channel_id === "G0PRIVATE").endpoint).toMatchObject({ endpoint_type: "internal", default_account_id: null });
+    const rows = await t.owner.query("SELECT external_id, name, endpoint_type FROM channel_endpoints WHERE workspace_id = $1 AND kind = 'slack_channel' ORDER BY external_id", [ws2]);
+    expect(rows.rows).toEqual([{ external_id: "C0SHARED", name: "acme-support", endpoint_type: "customer" }, { external_id: "G0PRIVATE", name: "support-team", endpoint_type: "internal" }]);
+    const audit = await t.owner.query("SELECT metadata FROM audit_log WHERE workspace_id = $1 AND action = 'slack.channels_updated'", [ws2]);
+    expect(audit.rows[0].metadata.changes).toHaveLength(2);
+    expect((await put([{ slack_channel_id: "C0SHARED", enabled: true, name: "spoofed" }])).statusCode).toBe(422); // names are not accepted from the client
+  });
+
+  it("refuses: a shared channel as internal/triage, channels Slack does not list, unknown accounts", async () => {
+    for (const type of ["internal", "triage"]) {
+      const res = await put([{ slack_channel_id: "C0SHARED", enabled: true, endpoint_type: type }]);
+      expect(res.statusCode, type).toBe(422);
+      expect(res.json().error.message).toBe("A channel shared with another organisation cannot be internal or triage.");
+    }
+    expect((await put([{ slack_channel_id: "C0NOTINSLACK", enabled: true }])).statusCode).toBe(422);
+    expect((await put([{ slack_channel_id: "C0ARCHIVED", enabled: true }])).statusCode).toBe(422);
+    expect((await put([{ slack_channel_id: "C0GENERAL", enabled: true, endpoint_type: "customer", default_account_id: "acc_01JXXXXXXXXXXXXXXXXXXXXXXX" }])).statusCode).toBe(422);
+    const types = await t.owner.query("SELECT endpoint_type FROM channel_endpoints WHERE workspace_id = $1 AND external_id = 'C0SHARED'", [ws2]);
+    expect(types.rows[0].endpoint_type).toBe("customer"); // unchanged
+  });
+
+  it("disabling keeps the channel's history but stops it; re-enabling restores it", async () => {
+    let res = await put([{ slack_channel_id: "G0PRIVATE", enabled: false }]);
+    expect(res.json().data.find((c: { slack_channel_id: string }) => c.slack_channel_id === "G0PRIVATE").endpoint.status).toBe("disabled");
+    res = await put([{ slack_channel_id: "G0PRIVATE", enabled: true }]);
+    expect(res.json().data.find((c: { slack_channel_id: string }) => c.slack_channel_id === "G0PRIVATE").endpoint).toMatchObject({ status: "active", endpoint_type: "internal" });
+  });
+
+  it("Slack rate limits and revoked access come back as clear errors", async () => {
+    slackMode = "ratelimited";
+    try {
+      const res = await list();
+      expect(res.statusCode).toBe(429);
+      expect(res.json().error.message).toBe("Slack is limiting requests; try again in 17 seconds.");
+      slackMode = "revoked";
+      const revoked = await list();
+      expect(revoked.statusCode).toBe(409);
+      expect(revoked.json().error.message).toMatch(/no longer accepts this connection/);
+    } finally { slackMode = "normal"; }
+    expect((await app.inject({ url: "/v1/channels/slack/channels", headers: auth(alice, ws) })).statusCode).toBe(409); // ws is disconnected
+  });
+});
+

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, errorMessage } from "../../lib/api.ts";
 import { useCurrentWorkspace, useSession } from "../../lib/session.ts";
@@ -31,6 +31,8 @@ export function SlackSettings() {
   const params = new URLSearchParams(window.location.search);
   const outcomeKey = params.get("connected") ? "connected" : params.get("error");
   const [outcome] = useState(outcomeKey ? OUTCOME[outcomeKey] ?? OUTCOME.slack_error : null);
+  // Shown once: drop ?connected/?error from the address so a reload does not repeat it.
+  useEffect(() => { if (outcomeKey) window.history.replaceState(window.history.state, "", window.location.pathname); }, [outcomeKey]);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [confirm, setConfirm] = useState(false);
@@ -104,7 +106,6 @@ export function SlackSettings() {
               <span className="rounded-full border border-success px-2 py-px text-[12px] font-semibold text-success">Connected</span>
               <span className="text-[13px] text-muted">since {new Date(c.connected_at).toLocaleDateString()}</span>
             </div>
-            <p className="m-0 text-sm text-muted">Choosing which channels Tickzy listens to is not available yet; it arrives with the next update.</p>
             <div className="flex gap-2">
               {confirm ? (
                 <>
@@ -118,6 +119,137 @@ export function SlackSettings() {
           </>
         )}
       </section>
+      {c && wsId && <ChannelsSection wsId={wsId} />}
     </div>
+  );
+}
+
+type EndpointType = "customer" | "community" | "internal" | "triage";
+interface SlackChannel {
+  slack_channel_id: string; name: string; is_private: boolean; is_member: boolean; is_ext_shared: boolean;
+  endpoint: { id: string; endpoint_type: EndpointType; default_account_id: string | null; status: "active" | "disabled" } | null;
+}
+interface Draft { enabled: boolean; type: EndpointType; account: string | null }
+const TYPE_LABEL: Record<EndpointType, string> = { customer: "Customer", community: "Community", internal: "Internal", triage: "Triage" };
+
+const initial = (ch: SlackChannel): Draft => ({
+  enabled: ch.endpoint?.status === "active",
+  type: ch.endpoint?.endpoint_type ?? (ch.is_ext_shared ? "customer" : "internal"),
+  account: ch.endpoint?.default_account_id ?? null,
+});
+
+/** Which channels Tickzy listens to, and what each is for (FR-2.1, T-304b). Changes are saved together. */
+function ChannelsSection({ wsId }: { wsId: string }) {
+  const qc = useQueryClient();
+  const key = ["slack-channels", wsId];
+  const q = useQuery({ queryKey: key, queryFn: () => api<{ data: SlackChannel[]; truncated: boolean }>("/v1/channels/slack/channels", { workspaceId: wsId }) });
+  const accounts = useQuery({ queryKey: ["accounts-picker", wsId], queryFn: () => api<{ data: { id: string; name: string }[]; next_cursor: string | null }>("/v1/accounts?limit=100", { workspaceId: wsId }) });
+  const [drafts, setDrafts] = useState<Record<string, Draft>>({});
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const channels = q.data?.data ?? [];
+  const draftOf = (ch: SlackChannel) => drafts[ch.slack_channel_id] ?? initial(ch);
+  const changed = channels.filter((ch) => JSON.stringify(draftOf(ch)) !== JSON.stringify(initial(ch)));
+  const set = (ch: SlackChannel, patch: Partial<Draft>) => setDrafts((d) => ({ ...d, [ch.slack_channel_id]: { ...draftOf(ch), ...patch } }));
+
+  async function save() {
+    setError(null);
+    setNotice(null);
+    setBusy(true);
+    try {
+      await api("/v1/channels/slack/channels", { method: "PATCH", workspaceId: wsId, body: { channels: changed.map((ch) => {
+        const d = draftOf(ch);
+        return { slack_channel_id: ch.slack_channel_id, enabled: d.enabled, endpoint_type: d.type, default_account_id: d.type === "customer" ? d.account : null };
+      }) } });
+      setDrafts({});
+      await qc.invalidateQueries({ queryKey: key });
+      setNotice("Channels saved.");
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const shared = channels.filter((ch) => ch.is_ext_shared && !draftOf(ch).enabled);
+  return (
+    <section aria-labelledby="channels-heading" className={card}>
+      <div className="flex flex-col gap-1 border-b border-line px-5 py-3">
+        <h3 id="channels-heading" className="m-0 text-[15px] font-semibold">Channels</h3>
+        <p className="m-0 text-[13px] text-muted">
+          Choose the channels Tickzy listens to. <strong>Customer</strong> channels (usually Slack Connect channels shared with one customer) become issues for that customer;
+          <strong> Internal</strong> and <strong>Triage</strong> channels are for your team and can never be shared with another organisation.
+        </p>
+      </div>
+      {q.isPending && <p role="status" className="m-0 px-5 py-4 text-sm text-muted">Loading channels from Slack…</p>}
+      {q.isError && <p role="alert" className="m-0 px-5 py-4 text-sm text-danger">{errorMessage(q.error)}</p>}
+      {q.data && channels.length === 0 && <p className="m-0 px-5 py-4 text-sm text-muted">Slack shows no channels to Tickzy yet. Invite it to a channel with <code>/invite @Tickzy</code>, then refresh.</p>}
+      {shared.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2 border-b border-line px-5 py-3">
+          <button type="button" className={smallButton} onClick={() => shared.forEach((ch) => set(ch, { enabled: true, type: "customer" }))}>
+            Listen to all {shared.length} Slack Connect channel{shared.length === 1 ? "" : "s"} as Customer
+          </button>
+        </div>
+      )}
+      <ul aria-label="Slack channels" className="m-0 list-none p-0">
+        {channels.map((ch) => {
+          const d = draftOf(ch);
+          const id = `ch-${ch.slack_channel_id}`;
+          return (
+            <li key={ch.slack_channel_id} className="flex flex-wrap items-center gap-3 border-b border-line px-5 py-3 last:border-b-0">
+              <label className="flex min-w-0 flex-1 basis-60 items-start gap-2.5">
+                <input type="checkbox" className="mt-1 h-4 w-4 accent-[var(--accent)]" checked={d.enabled} onChange={(e) => set(ch, { enabled: e.target.checked })} />
+                <span className="flex min-w-0 flex-col gap-0.5">
+                  <span className="text-sm font-semibold [overflow-wrap:anywhere]">{ch.is_private ? "🔒 " : "#"}{ch.name}</span>
+                  <span className="flex flex-wrap gap-1.5 text-[12px]">
+                    {ch.is_ext_shared && <span className="rounded-full border border-accent px-1.5 font-semibold text-accent-fg">Slack Connect</span>}
+                    {!ch.is_member && <span className="font-semibold text-warn">Tickzy is not in this channel: type /invite @Tickzy in it</span>}
+                  </span>
+                </span>
+              </label>
+              {d.enabled && (
+                <div className="flex flex-wrap gap-2">
+                  <label htmlFor={`${id}-type`} className="sr-only">Type of #{ch.name}</label>
+                  <select id={`${id}-type`} className="h-9 rounded-[10px] border border-line bg-surface px-2 text-[13px]" value={d.type}
+                    onChange={(e) => set(ch, { type: e.target.value as EndpointType })}>
+                    {(Object.keys(TYPE_LABEL) as EndpointType[]).map((t) => (
+                      <option key={t} value={t} disabled={ch.is_ext_shared && (t === "internal" || t === "triage")}>{TYPE_LABEL[t]}</option>
+                    ))}
+                  </select>
+                  {d.type === "customer" && (
+                    <>
+                      <label htmlFor={`${id}-acc`} className="sr-only">Customer account of #{ch.name}</label>
+                      <select id={`${id}-acc`} className="h-9 max-w-[14rem] rounded-[10px] border border-line bg-surface px-2 text-[13px]" value={d.account ?? ""}
+                        onChange={(e) => set(ch, { account: e.target.value || null })}>
+                        <option value="">No account (decide per message)</option>
+                        {accounts.data?.data.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+                      </select>
+                    </>
+                  )}
+                </div>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+      {q.data?.truncated && <p className="m-0 px-5 py-3 text-[13px] text-muted">Showing the first 4,000 channels Slack returned.</p>}
+      {accounts.data?.next_cursor && <p className="m-0 px-5 py-3 text-[13px] text-muted">Only the first 100 accounts are offered here.</p>}
+      <div className="sticky bottom-0 flex flex-wrap items-center gap-2 rounded-b-2xl border-t border-line bg-surface px-5 py-3">
+        <button type="button" className={smallButton} onClick={() => void qc.invalidateQueries({ queryKey: key })}>Refresh from Slack</button>
+        <span className="flex-1" />
+        <div aria-live="polite" className="empty:hidden">
+          {notice && !changed.length && <span role="status" className="text-sm text-success">{notice}</span>}
+          {error && <span role="alert" className="text-sm text-danger">{error}</span>}
+        </div>
+        {changed.length > 0 && (
+          <>
+            <span className="text-[13px] text-muted">{changed.length} unsaved change{changed.length === 1 ? "" : "s"}</span>
+            <button type="button" className={smallButton} onClick={() => setDrafts({})}>Discard</button>
+            <button type="button" className={`${primaryButton} !h-9`} disabled={busy} onClick={() => void save()}>Save channels</button>
+          </>
+        )}
+      </div>
+    </section>
   );
 }

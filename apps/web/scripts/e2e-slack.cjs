@@ -22,6 +22,14 @@ const fake = http.createServer((req, res) => {
     res.writeHead(200, { "content-type": "application/json" });
     if (method === "oauth.v2.access") {
       res.end(JSON.stringify({ ok: true, access_token: `xoxb-e2e-${RUN}`, token_type: "bot", scope: "channels:read,chat:write", bot_user_id: "U0BOT", app_id: "A0APP", team: { id: TEAM, name: "Acme Corp (Slack)" }, enterprise: null }));
+    } else if (method === "conversations.list") {
+      const ok = req.headers.authorization === `Bearer xoxb-e2e-${RUN}`;
+      res.end(JSON.stringify(ok ? { ok: true, response_metadata: { next_cursor: "" }, channels: [
+        { id: "C0SHARED1", name: "acme-support", is_private: false, is_member: true, is_ext_shared: true },
+        { id: "C0SHARED2", name: "globex-support", is_private: false, is_member: true, is_ext_shared: true },
+        { id: "G0TEAM", name: "support-team", is_private: true, is_member: true, is_ext_shared: false },
+        { id: "C0RANDOM", name: "random", is_private: false, is_member: false, is_ext_shared: false },
+      ] } : { ok: false, error: "invalid_auth" }));
     } else res.end(JSON.stringify({ ok: true }));
   });
 });
@@ -48,8 +56,22 @@ const fake = http.createServer((req, res) => {
   check(exchange && exchange.form.code === `code-${RUN}` && /^Basic /.test(exchange.auth) && !exchange.form.client_secret, "code exchanged server-side with Basic auth");
   check(await page.getByText("Acme Corp (Slack)").isVisible() && await page.getByText("Connected", { exact: true }).isVisible(), "connection shown with the Slack workspace name");
   check(!(await page.content()).includes("xoxb-"), "the token never reaches the browser");
-  await page.screenshot({ path: path.join(shots, "slack-connected-1440.png") });
-  await axeCheck(page, "Slack settings, connected (light, incl. contrast)");
+  // T-304b: choose channels.
+  const list = page.getByRole("list", { name: "Slack channels" });
+  await list.getByText("#acme-support", { exact: true }).waitFor({ timeout: 10000 });
+  check(await list.getByText("Tickzy is not in this channel: type /invite @Tickzy in it").isVisible(), "channels listed from Slack with the /invite hint");
+  await page.getByRole("button", { name: "Listen to all 2 Slack Connect channels as Customer" }).click();
+  await page.getByRole("checkbox", { name: /support-team/ }).check();
+  check(await page.getByLabel("Type of #support-team").inputValue() === "internal", "a non-shared channel defaults to Internal");
+  check(await page.getByLabel("Type of #acme-support").locator("option[value=internal]").isDisabled(), "a shared channel cannot be Internal");
+  await page.getByRole("button", { name: "Save channels" }).click();
+  await page.getByText("Channels saved.").waitFor();
+  await page.reload();
+  await list.getByText("#acme-support", { exact: true }).waitFor();
+  const checked = await page.getByRole("checkbox").evaluateAll((els) => els.map((e) => e.checked));
+  check(JSON.stringify(checked) === JSON.stringify([true, true, true, false]), `configuration persisted (${JSON.stringify(checked)})`);
+  await page.screenshot({ path: path.join(shots, "slack-connected-1440.png"), fullPage: true });
+  await axeCheck(page, "Slack settings, connected with channels (light, incl. contrast)");
 
   // A forged callback (state not from this browser's install) is refused.
   await page.goto(`${BASE}/v1/channels/slack/oauth/callback?code=x&state=forged`);

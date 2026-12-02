@@ -1,16 +1,25 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
-import { and, eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { AppError, newId } from "@tickzy/shared";
 import { schema, withWorkspace, type Db, type Tx } from "@tickzy/db";
 import type { MemberContext } from "../../http/auth.ts";
 import { isUniqueViolation } from "../../lib/pg-errors.ts";
-import { SLACK_BOT_SCOPES, SlackApiError, type SlackApi } from "../../lib/slack-api.ts";
+import { SLACK_BOT_SCOPES, SlackApiError, type SlackApi, type SlackChannel } from "../../lib/slack-api.ts";
 import { connectionContext, type Vault } from "../../lib/vault.ts";
 
 /**
  * Slack connection of a workspace (T-304a, ADR-038; threat model §6.2). One Slack workspace per Tickzy workspace and
  * vice versa (routing by team id). The bot token lives only in the vault; the API returns non-secret facts only.
  */
+export const ENDPOINT_TYPES = ["customer", "community", "internal", "triage"] as const;
+export type EndpointType = (typeof ENDPOINT_TYPES)[number];
+export interface SlackChannelDto {
+  slack_channel_id: string; name: string; is_private: boolean; is_member: boolean; is_ext_shared: boolean;
+  endpoint: { id: string; endpoint_type: EndpointType; default_account_id: string | null; status: "active" | "disabled" } | null;
+}
+export interface ChannelConfig { slack_channel_id: string; enabled: boolean; endpoint_type?: EndpointType | undefined; default_account_id?: string | null | undefined }
+const MAX_PAGES = 20; // 20 × 200 channels; Tier-2 method
+
 export interface PendingInstall { state: string; workspaceId: string; userId: string; createdAt: number }
 export const PENDING_INSTALL_TTL_MS = 10 * 60 * 1000;
 
@@ -43,6 +52,34 @@ export function createSlackService(deps: SlackDeps) {
     if (!configured()) throw new AppError("conflict", "Slack is not configured on this server (SLACK_CLIENT_ID, SLACK_CLIENT_SECRET, TOKEN_ENCRYPTION_KEYS).");
     return { api: deps.api!, vault: deps.vault! };
   };
+
+  async function connectionWithToken(ctx: MemberContext) {
+    const { api, vault } = ready();
+    const conn = await withWorkspace(deps.db, ctx, activeSlack);
+    if (!conn || !conn.credentialsEnc) throw new AppError("conflict", "Slack is not connected.");
+    const { bot_token } = JSON.parse(vault.open(conn.credentialsEnc, connectionContext(conn.workspaceId, conn.id))) as { bot_token: string };
+    return { conn, token: bot_token, api };
+  }
+  async function allChannels(token: string): Promise<{ channels: SlackChannel[]; truncated: boolean }> {
+    const channels: SlackChannel[] = [];
+    let cursor: string | undefined;
+    for (let page = 0; page < MAX_PAGES; page++) {
+      let res;
+      try {
+        res = await deps.api!.conversationsList(token, cursor);
+      } catch (err) {
+        if (err instanceof SlackApiError && err.error === "ratelimited") throw new AppError("rate_limited", `Slack is limiting requests; try again in ${err.retryAfterSeconds ?? 30} seconds.`);
+        if (err instanceof SlackApiError && (err.error === "invalid_auth" || err.error === "token_revoked" || err.error === "account_inactive")) {
+          throw new AppError("conflict", "Slack no longer accepts this connection (the app was removed or its access revoked). Disconnect and connect again.");
+        }
+        throw err;
+      }
+      channels.push(...res.channels.filter((c) => !c.isArchived));
+      if (!res.nextCursor) return { channels, truncated: false };
+      cursor = res.nextCursor;
+    }
+    return { channels, truncated: true };
+  }
 
   return {
     configured,
@@ -97,6 +134,65 @@ export function createSlackService(deps: SlackDeps) {
         if (isUniqueViolation(err)) throw new AppError("conflict", "This Slack workspace is already connected to another Tickzy workspace.");
         throw err;
       }
+    },
+
+    /** Channels the bot can see in Slack, with how each is configured here (T-304b). */
+    async listChannels(ctx: MemberContext): Promise<{ data: SlackChannelDto[]; truncated: boolean }> {
+      const { conn, token } = await connectionWithToken(ctx);
+      const { channels, truncated } = await allChannels(token);
+      const endpoints = await withWorkspace(deps.db, ctx, (tx) => tx.select().from(schema.channelEndpoints)
+        .where(and(eq(schema.channelEndpoints.connectionId, conn.id), eq(schema.channelEndpoints.kind, "slack_channel"))));
+      const byId = new Map(endpoints.map((e) => [e.externalId, e]));
+      const data = channels.map((c): SlackChannelDto => {
+        const e = byId.get(c.id);
+        return { slack_channel_id: c.id, name: c.name, is_private: c.isPrivate, is_member: c.isMember, is_ext_shared: c.isExtShared,
+          endpoint: e ? { id: e.id, endpoint_type: e.endpointType, default_account_id: e.defaultAccountId, status: e.status } : null };
+      }).sort((a, b) => Number(!!b.endpoint && b.endpoint.status === "active") - Number(!!a.endpoint && a.endpoint.status === "active") || a.name.localeCompare(b.name));
+      return { data, truncated };
+    },
+
+    /**
+     * Enable/disable channels and set their type/account in bulk. Only channels Slack currently lists for this
+     * installation are accepted (names come from Slack, never the client); a channel shared with another
+     * organisation can never be internal or triage (internal notes must not reach customers — threat model §6.2).
+     */
+    async configureChannels(ctx: MemberContext, items: ChannelConfig[]): Promise<{ data: SlackChannelDto[]; truncated: boolean }> {
+      const { conn, token } = await connectionWithToken(ctx);
+      const { channels } = await allChannels(token);
+      const known = new Map(channels.map((c) => [c.id, c]));
+      const details: { path: string; issue: string }[] = [];
+      items.forEach((it, i) => {
+        const c = known.get(it.slack_channel_id);
+        if (!c) details.push({ path: `channels.${i}.slack_channel_id`, issue: "not found in Slack" });
+        else if (it.enabled && c.isExtShared && (it.endpoint_type === "internal" || it.endpoint_type === "triage")) details.push({ path: `channels.${i}.endpoint_type`, issue: "shared channels cannot be internal" });
+      });
+      if (details.length) throw new AppError("validation_failed", details.some((d) => d.issue.startsWith("shared")) ? "A channel shared with another organisation cannot be internal or triage." : "Unknown Slack channel", details);
+      await withWorkspace(deps.db, ctx, async (tx) => {
+        const accountIds = [...new Set(items.map((it) => it.default_account_id).filter((a): a is string => !!a))];
+        if (accountIds.length) {
+          const found = await tx.select({ id: schema.accounts.id }).from(schema.accounts).where(inArray(schema.accounts.id, accountIds));
+          if (found.length !== accountIds.length) throw new AppError("validation_failed", "Unknown account", [{ path: "channels", issue: "account not found" }]);
+        }
+        const existing = await tx.select().from(schema.channelEndpoints).where(and(eq(schema.channelEndpoints.connectionId, conn.id), eq(schema.channelEndpoints.kind, "slack_channel")));
+        const byId = new Map(existing.map((e) => [e.externalId, e]));
+        const changes: Record<string, unknown>[] = [];
+        for (const it of items) {
+          const c = known.get(it.slack_channel_id)!;
+          const e = byId.get(c.id);
+          const type = it.endpoint_type ?? e?.endpointType ?? (c.isExtShared ? "customer" : "internal");
+          const account = it.default_account_id !== undefined ? it.default_account_id : e?.defaultAccountId ?? null;
+          if (e) {
+            await tx.update(schema.channelEndpoints).set({ name: c.name, endpointType: type, defaultAccountId: type === "customer" ? account : null, status: it.enabled ? "active" : "disabled", updatedAt: new Date() })
+              .where(eq(schema.channelEndpoints.id, e.id));
+          } else if (it.enabled) {
+            await tx.insert(schema.channelEndpoints).values({ id: newId("channelEndpoint"), workspaceId: ctx.workspaceId, connectionId: conn.id, kind: "slack_channel", externalId: c.id, name: c.name,
+              endpointType: type, defaultAccountId: type === "customer" ? account : null });
+          } else continue;
+          changes.push({ channel: c.id, name: c.name, enabled: it.enabled, type });
+        }
+        if (changes.length) await audit(tx, ctx, "slack.channels_updated", conn.id, { changes });
+      });
+      return this.listChannels(ctx);
     },
 
     /** Disconnect: revoke at Slack (best effort), delete the token, disable the channels. */

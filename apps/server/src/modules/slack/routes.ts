@@ -5,7 +5,13 @@ import { AppError } from "@tickzy/shared";
 import type { Db } from "@tickzy/db";
 import { requireMember, WorkspaceHeader } from "../../http/auth.ts";
 import { SlackApiError } from "../../lib/slack-api.ts";
-import { PENDING_INSTALL_TTL_MS, type PendingInstall, type createSlackService } from "./service.ts";
+import { ENDPOINT_TYPES, PENDING_INSTALL_TTL_MS, type PendingInstall, type createSlackService } from "./service.ts";
+
+const Channel = z.object({
+  slack_channel_id: z.string(), name: z.string(), is_private: z.boolean(), is_member: z.boolean(), is_ext_shared: z.boolean(),
+  endpoint: z.object({ id: z.string(), endpoint_type: z.enum(ENDPOINT_TYPES), default_account_id: z.string().nullable(), status: z.enum(["active", "disabled"]) }).nullable(),
+});
+const ChannelList = z.object({ data: z.array(Channel), truncated: z.boolean() });
 
 const Connection = z.object({
   id: z.string(), team_id: z.string(), team_name: z.string(), bot_user_id: z.string(), scopes: z.array(z.string()), status: z.literal("active"),
@@ -74,6 +80,19 @@ export function slackRoutes(db: Db, service: ReturnType<typeof createSlackServic
         throw err;
       }
     });
+
+    r.get("/v1/channels/slack/channels", {
+      schema: { tags: ["channels"], summary: "Slack channels Tickzy can see, with their configuration (live from Slack)", headers: WorkspaceHeader, response: { 200: ChannelList } },
+    }, async (req) => service.listChannels(await requireMember(db, req, "channels:manage")));
+
+    r.patch("/v1/channels/slack/channels", {
+      schema: { tags: ["channels"], summary: "Enable/disable channels and set their type and customer account (bulk)", headers: WorkspaceHeader,
+        body: z.object({ channels: z.array(z.object({
+          slack_channel_id: z.string().regex(/^[CG][A-Z0-9]{4,30}$/), enabled: z.boolean(), endpoint_type: z.enum(ENDPOINT_TYPES).optional(),
+          default_account_id: z.string().max(64).nullable().optional(),
+        }).strict()).min(1).max(500) }).strict(),
+        response: { 200: ChannelList } },
+    }, async (req) => service.configureChannels(await requireMember(db, req, "channels:manage"), req.body.channels));
 
     r.delete("/v1/channels/slack", {
       schema: { tags: ["channels"], summary: "Disconnect Slack (revokes the app at Slack, deletes the token, disables its channels)", headers: WorkspaceHeader },
