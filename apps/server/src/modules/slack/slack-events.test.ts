@@ -11,6 +11,10 @@ import { createVault, localKeyWrapper, parseKeyring } from "../../lib/vault.ts";
 import { createIngestRegistry } from "../ingest/channel.ts";
 import { processInboundEvent } from "../ingest/processor.ts";
 import { slackEventsChannel } from "./events-channel.ts";
+import { slackDeliveryAdapter } from "./delivery-adapter.ts";
+import { createDeliveryRegistry } from "../messages/delivery.ts";
+import { deliverPendingMessage } from "../messages/service.ts";
+import { QUEUE_RETRY_LIMIT } from "../../jobs/queue.ts";
 
 /** T-305a (ADR-039): Slack events → issues, against a fake Slack Web API and signed event deliveries. */
 const CLIENT_ID = "1111.2222";
@@ -23,6 +27,8 @@ const APP = "A0APP";
 
 let usersInfoMode: "normal" | "ratelimited" = "normal";
 let usersInfoCalls = 0;
+let postMode: "ok" | "not_in_channel" | "ratelimited" = "ok";
+const posts: Record<string, unknown>[] = [];
 const USERS: Record<string, unknown> = {
   U0HANK: { id: "U0HANK", team_id: "T0CUST", profile: { email: "Hank@Globex.com", display_name: "Hank" } },
   U0LISA: { id: "U0LISA", team_id: "T0CUST", profile: { email: "lisa@globex.com", real_name: "Lisa Ray" } },
@@ -42,6 +48,13 @@ const fake = http.createServer((req, res) => {
     if (method === "conversations.list") return send({ ok: true, channels: [
       { id: "C0CUST", name: "globex-support", is_member: true, is_ext_shared: true }, { id: "C0INT", name: "team", is_member: true, is_private: true },
       { id: "C0OTHER", name: "random", is_member: true }], response_metadata: { next_cursor: "" } });
+    if (method === "chat.postMessage") {
+      const body = JSON.parse(raw);
+      posts.push({ ...body, contentType: req.headers["content-type"] });
+      if (postMode === "ratelimited") { res.writeHead(429, { "retry-after": "1" }); return res.end(); }
+      if (postMode === "not_in_channel") return send({ ok: false, error: "not_in_channel" });
+      return send({ ok: true, channel: body.channel, ts: `1800000000.${String(posts.length).padStart(6, "0")}` });
+    }
     if (method === "users.info") {
       usersInfoCalls++;
       if (usersInfoMode === "ratelimited") { res.writeHead(429, { "retry-after": "3" }); return res.end(); }
@@ -56,6 +69,7 @@ let t: Awaited<ReturnType<typeof setupTestApp>>;
 let app: FastifyInstance;
 let alice: string; let ws: string; let other: string; let account = "";
 let ingest: ReturnType<typeof createIngestRegistry>;
+let channels: ReturnType<typeof createDeliveryRegistry>;
 let n = 0;
 const nowMs = Date.now();
 
@@ -90,7 +104,8 @@ beforeAll(async () => {
   const vault = createVault(localKeyWrapper(parseKeyring(KEYS)));
   ingest = createIngestRegistry([slackEventsChannel({ signingSecret: SIGNING, api, vault, now: () => nowMs })]);
   t = await setupTestApp();
-  app = await buildApp({ config: { ...testConfig, SLACK_CLIENT_ID: CLIENT_ID, SLACK_CLIENT_SECRET: CLIENT_SECRET, TOKEN_ENCRYPTION_KEYS: KEYS }, database: t.database, email: t.email, slackApi: api, ingest, now: () => nowMs });
+  channels = createDeliveryRegistry([slackDeliveryAdapter({ db: t.database.db, api, vault })]);
+  app = await buildApp({ config: { ...testConfig, SLACK_CLIENT_ID: CLIENT_ID, SLACK_CLIENT_SECRET: CLIENT_SECRET, TOKEN_ENCRYPTION_KEYS: KEYS }, database: t.database, email: t.email, slackApi: api, ingest, channels, now: () => nowMs });
   alice = await t.createUser("alice@example.com");
   const mk = async (slug: string, prefix: string) => (await app.inject({ method: "POST", url: "/v1/workspaces", headers: auth(alice), payload: { name: slug, slug, issue_prefix: prefix } })).json().id as string;
   ws = await mk("acme", "ACME");
@@ -194,6 +209,61 @@ describe("Slack events: our team in the channel", () => {
   });
 });
 
+describe("Slack replies from Tickzy (T-306a, ADR-040)", () => {
+  let issueId = ""; let rootTs = "";
+  const reply = async (body: string) => (await app.inject({ method: "POST", url: `/v1/issues/${issueId}/messages`, headers: auth(alice, ws), payload: { body, visibility: "public" } })).json();
+  const send = (id: string, retryCount = 0) => deliverPendingMessage(t.database.db, channels, { workspaceId: ws, messageId: id, retryCount });
+
+  it("Slack is deliverable; a public reply is posted into the customer's thread under the agent's name, escaped", async () => {
+    expect((await app.inject({ url: "/v1/channels/delivery", headers: auth(alice, ws) })).json().deliverable).toContain("slack");
+    const m = msg("U0HANK", "Can someone help with billing?");
+    rootTs = m.ts;
+    await deliver(m);
+    issueId = (await message("C0CUST", rootTs)).issue_id;
+    await app.inject({ method: "PATCH", url: "/v1/auth/me", headers: auth(alice), payload: { name: "Alice Admin" } }).catch(() => undefined);
+    const r = await reply("Sure <!channel> — see <https://evil.example|your invoice> & reply");
+    expect(r.delivery_state).toBe("pending");
+    expect(await send(r.id)).toBe("sent");
+    expect(posts.at(-1)).toMatchObject({
+      channel: "C0CUST", thread_ts: rootTs, unfurl_links: false, contentType: "application/json; charset=utf-8",
+      text: "Sure &lt;!channel&gt; — see &lt;https://evil.example|your invoice&gt; &amp; reply",
+    });
+    expect(String(posts.at(-1)!.username)).toMatch(/\(acme\)$/);
+    const row = (await t.owner.query("SELECT delivery_state, external_id FROM messages WHERE id = $1", [r.id])).rows[0];
+    expect(row).toEqual({ delivery_state: "sent", external_id: `C0CUST:1800000000.${String(posts.length).padStart(6, "0")}` });
+    // Regression (found by the browser run): success is announced, so an open timeline leaves "Sending…".
+    const delivered = await t.owner.query("SELECT payload FROM outbox WHERE type = 'message.delivered' AND payload->>'message_id' = $1", [r.id]);
+    expect(delivered.rows[0].payload.issue_id).toBe(issueId);
+  });
+
+  it("Slack's echo of our own post never becomes a customer message", async () => {
+    const before = Number((await t.owner.query("SELECT count(*)::int AS n FROM messages WHERE issue_id = $1", [issueId])).rows[0].n);
+    const [ch, ts] = (await t.owner.query("SELECT external_id FROM messages WHERE issue_id = $1 AND direction = 'out' ORDER BY created_at DESC LIMIT 1", [issueId])).rows[0].external_id.split(":");
+    await deliver({ type: "message", channel: ch, text: "Sure", ts, thread_ts: rootTs, bot_id: "B0TICKZY", app_id: APP });
+    expect(Number((await t.owner.query("SELECT count(*)::int AS n FROM messages WHERE issue_id = $1", [issueId])).rows[0].n)).toBe(before);
+  });
+
+  it("not in the channel → fails at once with a readable reason; rate limits are retried, then fail after the last attempt", async () => {
+    postMode = "not_in_channel";
+    try {
+      const r = await reply("Hello?");
+      expect(await send(r.id)).toBe("failed");
+      expect((await t.owner.query("SELECT meta FROM messages WHERE id = $1", [r.id])).rows[0].meta.delivery_error).toMatch(/not in this Slack channel/);
+      postMode = "ratelimited";
+      const r2 = await reply("Busy?");
+      await expect(send(r2.id)).rejects.toThrow(/ratelimited/);
+      expect((await t.owner.query("SELECT delivery_state FROM messages WHERE id = $1", [r2.id])).rows[0].delivery_state).toBe("pending");
+      expect(await send(r2.id, QUEUE_RETRY_LIMIT)).toBe("failed");
+    } finally { postMode = "ok"; }
+  });
+
+  it("over 4,000 characters fails with an explanation instead of being cut", async () => {
+    const r = await reply("x".repeat(4001));
+    expect(await send(r.id)).toBe("failed");
+    expect((await t.owner.query("SELECT meta FROM messages WHERE id = $1", [r.id])).rows[0].meta.delivery_error).toBe("Slack replies are limited to 4,000 characters.");
+  });
+});
+
 describe("Slack events: edits, deletes, failures, uninstall", () => {
   it("an edit replaces the text and is noted on the timeline; a delete erases the text", async () => {
     const m = msg("U0HANK", "My password is hunter2");
@@ -246,6 +316,12 @@ describe("Slack events: edits, deletes, failures, uninstall", () => {
     expect(audit.rows[0]).toMatchObject({ actor_type: "system", metadata: { reason: "app_uninstalled" } });
     const res = await signed(envelope(msg("U0HANK", "after uninstall")));
     expect(res.json()).toEqual({ ok: true }); // no active connection routes it: acknowledged, nothing kept
+  });
+
+  it("after uninstall a reply fails at once: Slack is disconnected", async () => {
+    const r = (await app.inject({ method: "POST", url: `/v1/issues/${(await t.owner.query("SELECT issue_id FROM messages WHERE source = 'slack' AND workspace_id = $1 LIMIT 1", [ws])).rows[0].issue_id}/messages`, headers: auth(alice, ws), payload: { body: "Still there?", visibility: "public" } })).json();
+    expect(await deliverPendingMessage(t.database.db, channels, { workspaceId: ws, messageId: r.id, retryCount: 0 })).toBe("failed");
+    expect((await t.owner.query("SELECT meta FROM messages WHERE id = $1", [r.id])).rows[0].meta.delivery_error).toMatch(/no longer connected|disconnected/);
   });
 
   it("nothing leaks across workspaces", async () => {

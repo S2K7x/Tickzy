@@ -37,18 +37,20 @@ export interface SlackApi {
   /** One page of channels the bot can see (public + private it was invited to). */
   conversationsList(token: string, cursor?: string): Promise<{ channels: SlackChannel[]; nextCursor: string | null }>;
   usersInfo(token: string, user: string): Promise<SlackUser>;
+  /** Posts a message (JSON body); returns the channel and the new message's ts. */
+  postMessage(token: string, message: { channel: string; text: string; thread_ts?: string | undefined; username?: string | undefined }): Promise<{ channel: string; ts: string }>;
 }
 
 export function createSlackApi(opts: { clientId: string; clientSecret: string; baseUrl?: string; fetchImpl?: typeof fetch; timeoutMs?: number }): SlackApi {
   const base = (opts.baseUrl ?? "https://slack.com").replace(/\/+$/, "");
   const doFetch = opts.fetchImpl ?? fetch;
   const basic = `Basic ${Buffer.from(`${encodeURIComponent(opts.clientId)}:${encodeURIComponent(opts.clientSecret)}`).toString("base64")}`;
-  async function call(method: string, init: { auth: string; form?: Record<string, string>; query?: Record<string, string> }): Promise<Record<string, unknown>> {
+  async function call(method: string, init: { auth: string; form?: Record<string, string>; query?: Record<string, string>; json?: Record<string, unknown> }): Promise<Record<string, unknown>> {
     const qs = init.query ? `?${new URLSearchParams(init.query)}` : "";
     const res = await doFetch(`${base}/api/${method}${qs}`, {
-      method: init.form ? "POST" : "GET",
-      headers: { authorization: init.auth, ...(init.form ? { "content-type": "application/x-www-form-urlencoded" } : {}) },
-      ...(init.form ? { body: new URLSearchParams(init.form).toString() } : {}),
+      method: init.form || init.json ? "POST" : "GET",
+      headers: { authorization: init.auth, ...(init.form ? { "content-type": "application/x-www-form-urlencoded" } : init.json ? { "content-type": "application/json; charset=utf-8" } : {}) },
+      ...(init.form ? { body: new URLSearchParams(init.form).toString() } : init.json ? { body: JSON.stringify(init.json) } : {}),
       signal: AbortSignal.timeout(opts.timeoutMs ?? 15_000),
     });
     if (res.status === 429) {
@@ -79,6 +81,12 @@ export function createSlackApi(opts: { clientId: string; clientSecret: string; b
       }] : []);
       const next = (b.response_metadata as { next_cursor?: unknown } | undefined)?.next_cursor;
       return { channels, nextCursor: typeof next === "string" && next ? next : null };
+    },
+    async postMessage(token, m) {
+      const b = await call("chat.postMessage", { auth: `Bearer ${token}`, json: { channel: m.channel, text: m.text, unfurl_links: false, unfurl_media: false,
+        ...(m.thread_ts ? { thread_ts: m.thread_ts } : {}), ...(m.username ? { username: m.username } : {}) } });
+      if (typeof b.ts !== "string") throw new SlackApiError("unexpected_post_response");
+      return { channel: typeof b.channel === "string" ? b.channel : m.channel, ts: b.ts };
     },
     async usersInfo(token, user) {
       const b = await call("users.info", { auth: `Bearer ${token}`, query: { user } });

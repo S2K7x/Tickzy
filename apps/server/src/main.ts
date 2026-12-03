@@ -16,6 +16,7 @@ import { createClamdScanner } from "./lib/scanner.ts";
 import { createVault, localKeyWrapper, parseKeyring } from "./lib/vault.ts";
 import { createSlackApi } from "./lib/slack-api.ts";
 import { slackEventsChannel } from "./modules/slack/events-channel.ts";
+import { slackDeliveryAdapter } from "./modules/slack/delivery-adapter.ts";
 
 // Process roles (architecture §3): `api` (REST + WebSocket), `ingest` (provider webhooks), `worker` (jobs), or `all`
 // (solo-stage default: one process runs everything).
@@ -34,18 +35,18 @@ const postmark = config.EMAIL_TRANSPORT === "postmark" && config.POSTMARK_SERVER
 const emailTransport = postmark && config.EMAIL_FROM_ADDRESS
   ? new PostmarkEmailTransport(postmark, `"${config.EMAIL_FROM_NAME.replace(/["\\\r\n]/g, "")}" <${config.EMAIL_FROM_ADDRESS}>`)
   : new ConsoleEmailTransport();
+// Slack (ADR-038/039): one API client and vault for install (API role), events (ingest + worker) and replies (worker).
+const vault = config.TOKEN_ENCRYPTION_KEYS ? createVault(localKeyWrapper(parseKeyring(config.TOKEN_ENCRYPTION_KEYS))) : null;
+const slackApi = config.SLACK_CLIENT_ID && config.SLACK_CLIENT_SECRET ? createSlackApi({ clientId: config.SLACK_CLIENT_ID, clientSecret: config.SLACK_CLIENT_SECRET, baseUrl: config.SLACK_API_URL }) : null;
 // Email replies need both directions: Postmark to send, the inbound domain for the Reply-To reply token.
-const channels = createDeliveryRegistry(postmark && config.EMAIL_FROM_ADDRESS && config.INBOUND_EMAIL_DOMAIN
+const channels = createDeliveryRegistry((postmark && config.EMAIL_FROM_ADDRESS && config.INBOUND_EMAIL_DOMAIN
   ? [emailDeliveryAdapter({ db: database.db, client: postmark, fromAddress: config.EMAIL_FROM_ADDRESS, inboundDomain: config.INBOUND_EMAIL_DOMAIN })]
-  : []);
+  : []).concat(slackApi && vault ? [slackDeliveryAdapter({ db: database.db, api: slackApi, vault })] : []));
 // Attachment storage and virus scanning (ADR-036); config guarantees production has both or neither.
 const fileStore: ObjectStore | null = config.ATTACHMENT_STORAGE === "s3"
   ? createS3Store({ endpoint: config.S3_ENDPOINT!, bucket: config.S3_BUCKET!, accessKeyId: config.S3_ACCESS_KEY_ID!, secretAccessKey: config.S3_SECRET_ACCESS_KEY!, region: config.S3_REGION })
   : config.ATTACHMENT_STORAGE === "fs" ? createFsStore(config.ATTACHMENT_FS_DIR!) : null;
 const scanner = config.ATTACHMENT_SCANNER === "clamav" ? createClamdScanner({ host: config.CLAMD_HOST, port: config.CLAMD_PORT }) : null;
-// Slack (ADR-038/039): one API client and vault for install (API role) and events (ingest + worker roles).
-const vault = config.TOKEN_ENCRYPTION_KEYS ? createVault(localKeyWrapper(parseKeyring(config.TOKEN_ENCRYPTION_KEYS))) : null;
-const slackApi = config.SLACK_CLIENT_ID && config.SLACK_CLIENT_SECRET ? createSlackApi({ clientId: config.SLACK_CLIENT_ID, clientSecret: config.SLACK_CLIENT_SECRET, baseUrl: config.SLACK_API_URL }) : null;
 // Inbound channels (provider webhooks), shared by the ingest role (receives) and the worker (processes).
 const ingest = createIngestRegistry([
   ...(config.INBOUND_EMAIL_DOMAIN && config.POSTMARK_INBOUND_USER && config.POSTMARK_INBOUND_PASSWORD

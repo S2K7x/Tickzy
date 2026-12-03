@@ -27,11 +27,13 @@ const fake = http.createServer((req, res) => {
     res.writeHead(200, { "content-type": "application/json" });
     if (method === "oauth.v2.access") return res.end(JSON.stringify({ ok: true, access_token: `xoxb-e2e-${RUN}`, token_type: "bot", scope: "channels:read", bot_user_id: "U0BOT", app_id: "A0APP", team: { id: TEAM, name: "Acme (Slack)" } }));
     if (method === "conversations.list") return res.end(JSON.stringify({ ok: true, response_metadata: { next_cursor: "" }, channels: [{ id: "C0GLOBEX", name: "globex-support", is_member: true, is_ext_shared: true }] }));
+    if (method === "chat.postMessage") { const b = JSON.parse(raw); posts.push(b); return res.end(JSON.stringify({ ok: true, channel: b.channel, ts: `1733300000.${String(posts.length).padStart(6, "0")}` })); }
     if (method === "users.info") { const u = USERS[url.searchParams.get("user")]; return res.end(JSON.stringify(u ? { ok: true, user: u } : { ok: false, error: "user_not_found" })); }
     res.end(JSON.stringify({ ok: true }));
   });
 });
 let n = 0;
+const posts = [];
 async function slackEvent(event) {
   const raw = JSON.stringify({ type: "event_callback", team_id: TEAM, api_app_id: "A0APP", event_id: `Ev${RUN}${++n}`, event_time: Math.floor(Date.now() / 1000),
     authorizations: [{ team_id: TEAM, user_id: "U0BOT", is_bot: true }], event });
@@ -88,6 +90,18 @@ async function slackEvent(event) {
   await slackEvent({ type: "message", subtype: "message_deleted", channel: "C0GLOBEX", ts: "1733200004.000100", deleted_ts: "1733200002.000100" });
   await tl.getByText(/A message was deleted in Slack/).waitFor({ timeout: 20000 });
   check(!(await tl.getByText("Thanks! Also failing for EU and US").count()), "a delete in Slack removes the text here");
+  // T-306a: the agent replies from Tickzy; it lands in the customer's Slack thread as the bot under the agent's name.
+  check(await page.getByText(/Sent to the customer's conversation\./).isVisible(), "composer says Slack replies are sent");
+  await page.getByLabel("Reply to the customer").fill("Fixed: <!channel> the export works again");
+  await page.getByRole("button", { name: "Send" }).click();
+  for (let i = 0; i < 60 && !posts.length; i++) await page.waitForTimeout(250);
+  const post = posts[0];
+  check(post && post.channel === "C0GLOBEX" && post.thread_ts === root, "reply posted into the customer's Slack thread");
+  check(post && post.text === "Fixed: &lt;!channel&gt; the export works again", "agent text escaped (no @channel from Tickzy)");
+  check(post && /\(Acme Cloud\)$/.test(post.username), `posted under the agent's name (${post && post.username})`);
+  await tl.getByText("Fixed: <!channel> the export works again").waitFor();
+  await page.waitForTimeout(1500);
+  check(!(await tl.getByText(/Not delivered|Sending…|Not sent/).count()), "the reply shows as delivered");
   await page.screenshot({ path: path.join(shots, "slack-events-1440.png") });
   await axeCheck(page, "Slack issue timeline (light, incl. contrast)");
   await page.emulateMedia({ colorScheme: "dark" });

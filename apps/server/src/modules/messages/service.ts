@@ -136,9 +136,12 @@ export async function deliverPendingMessage(
       workspaceId: job.workspaceId, messageId: loaded.m.id, conversationId: loaded.c.id, externalThreadKey: loaded.c.externalThreadKey,
       endpointId: loaded.c.endpointId, bodyText: loaded.m.bodyText, bodyAst: loaded.m.bodyAst,
     });
-    await withWorkspace(db, { workspaceId: job.workspaceId }, (tx) =>
-      tx.update(schema.messages).set({ deliveryState: "sent", externalId, providerMessageId: providerMessageId ?? null })
-        .where(and(eq(schema.messages.id, loaded.m.id), eq(schema.messages.deliveryState, "pending"))));
+    await withWorkspace(db, { workspaceId: job.workspaceId }, async (tx) => {
+      const updated = await tx.update(schema.messages).set({ deliveryState: "sent", externalId, providerMessageId: providerMessageId ?? null })
+        .where(and(eq(schema.messages.id, loaded.m.id), eq(schema.messages.deliveryState, "pending"))).returning({ id: schema.messages.id });
+      // Announce it (realtime): an open timeline otherwise keeps showing "Sending…" until reloaded.
+      if (updated.length) await tx.insert(schema.outbox).values({ workspaceId: job.workspaceId, type: "message.delivered", payload: { message_id: loaded.m.id, issue_id: loaded.m.issueId } });
+    });
     return "sent";
   } catch (err) {
     const permanent = err instanceof PermanentDeliveryError;

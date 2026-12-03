@@ -146,7 +146,7 @@ _Status 2026-11-26: the shared pipeline is **built** (ADR-032) — verify-before
 | S | Spoofed agent identity ("reply as user") | User tokens only for members who completed their own Slack authorisation; outbound records which member and token were used |
 | T | Edited/deleted Slack messages diverge from our copy | **Existing (T-305a):** `message_changed` replaces the text and notes the edit on the timeline (Slack does not send the previous text, so it is not kept); `message_deleted` erases the text (privacy) and notes it |
 | I | Internal notes leaking to the customer channel | Internal notes are never queued for delivery (DB CHECK + API + worker refusal, ADR-026); internal-thread sync (T-307) posts only to channels configured as **internal** and verified to be non-shared (`is_ext_shared = false`) at post time |
-| D | Slack rate limits (Tier-based; 1 req/min for unlisted apps' history) | Per-installation rate budget, `Retry-After` honoured, backfill lazily (ADR-012) |
+| D | Slack rate limits (Tier-based; 1 req/min for unlisted apps' history) | **Partly existing (T-305a/T-306a):** 429 → event/reply retried by the queue with backoff (5 s doubling, above Slack's 1 post/s per channel); user lookups cached. **Still to do:** a shared per-installation budget honouring `Retry-After` exactly; lazy backfill (ADR-012) |
 | R | Uninstall leaves data/tokens behind | **Existing (T-305a):** `app_uninstalled` / `tokens_revoked` (bot) → token deleted, connection revoked, endpoints disabled, audited. **Still to do:** retention clock (§6.4) |
 
 ### 6.3 Email (T-302 inbound, T-303 outbound)
