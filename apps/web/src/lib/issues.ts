@@ -259,6 +259,8 @@ export function describeEvent(e: TimelineEvent["event"], names: { member: (membe
     case "issue.labels_changed": return "Labels changed";
     case "issue.followup_of": return `Follow-up to ${d.key}`;
     case "issue.followup_opened": return `Customer wrote again — follow-up ${d.key} opened`;
+    case "issue.message_edited": return d.source === "slack" ? "A message was edited in Slack" : "A message was edited";
+    case "issue.message_deleted": return d.source === "slack" ? "A message was deleted in Slack (its text was removed here too)" : "A message was deleted";
     default: return e.type;
   }
 }

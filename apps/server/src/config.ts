@@ -134,8 +134,8 @@ const ConfigSchema = z
         ctx.addIssue({ code: "custom", path: ["FILES_ORIGIN"], message: "FILES_ORIGIN must use https in production" });
       }
     }
-    if (!!c.SLACK_CLIENT_ID !== !!c.SLACK_CLIENT_SECRET) {
-      ctx.addIssue({ code: "custom", path: ["SLACK_CLIENT_ID"], message: "set SLACK_CLIENT_ID and SLACK_CLIENT_SECRET together" });
+    if (!!c.SLACK_CLIENT_ID !== !!c.SLACK_CLIENT_SECRET || (!!c.SLACK_CLIENT_ID && !c.SLACK_SIGNING_SECRET)) {
+      ctx.addIssue({ code: "custom", path: ["SLACK_CLIENT_ID"], message: "set SLACK_CLIENT_ID, SLACK_CLIENT_SECRET and SLACK_SIGNING_SECRET together" });
     }
     if (c.SLACK_CLIENT_ID && !c.TOKEN_ENCRYPTION_KEYS) {
       ctx.addIssue({ code: "custom", path: ["TOKEN_ENCRYPTION_KEYS"], message: "Slack needs TOKEN_ENCRYPTION_KEYS (provider tokens are stored encrypted)" });

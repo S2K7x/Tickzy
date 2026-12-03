@@ -204,9 +204,11 @@ describe("Slack install (T-304a)", () => {
   it("configuration: Slack needs both client values and an encryption keyring; https in production", () => {
     const base = { DATABASE_URL: "postgres://a@b/c" };
     expect(() => loadConfig({ ...base, SLACK_CLIENT_ID: CLIENT_ID })).toThrow(/together/);
-    expect(() => loadConfig({ ...base, SLACK_CLIENT_ID: CLIENT_ID, SLACK_CLIENT_SECRET: CLIENT_SECRET })).toThrow(/TOKEN_ENCRYPTION_KEYS/);
-    expect(() => loadConfig({ ...base, SLACK_CLIENT_ID: CLIENT_ID, SLACK_CLIENT_SECRET: CLIENT_SECRET, TOKEN_ENCRYPTION_KEYS: "k1:dG9vLXNob3J0" })).toThrow(/32 bytes/);
-    expect(() => loadConfig({ ...base, SLACK_CLIENT_ID: CLIENT_ID, SLACK_CLIENT_SECRET: CLIENT_SECRET, TOKEN_ENCRYPTION_KEYS: KEYS })).not.toThrow();
+    const slack = { SLACK_CLIENT_ID: CLIENT_ID, SLACK_CLIENT_SECRET: CLIENT_SECRET, SLACK_SIGNING_SECRET: "slack-signing-secret-0123" };
+    expect(() => loadConfig({ ...base, SLACK_CLIENT_ID: CLIENT_ID, SLACK_CLIENT_SECRET: CLIENT_SECRET, TOKEN_ENCRYPTION_KEYS: KEYS })).toThrow(/SLACK_SIGNING_SECRET together/);
+    expect(() => loadConfig({ ...base, ...slack })).toThrow(/TOKEN_ENCRYPTION_KEYS/);
+    expect(() => loadConfig({ ...base, ...slack, TOKEN_ENCRYPTION_KEYS: "k1:dG9vLXNob3J0" })).toThrow(/32 bytes/);
+    expect(() => loadConfig({ ...base, ...slack, TOKEN_ENCRYPTION_KEYS: KEYS })).not.toThrow();
   });
 });
 

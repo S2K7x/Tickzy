@@ -414,7 +414,9 @@ export function createIssuesService(db: Db, opts: IssuesServiceOptions = {}) {
         }
         const items = [
           ...msgs.map((m) => ({ kind: "message" as const, id: m.id, created_at: m.createdAt.toISOString(), message: {
-            id: m.id, visibility: m.visibility, direction: m.direction, author: { type: m.authorType, id: m.authorId, name: names.get(`${m.authorType}:${m.authorId}`) ?? null }, body: { text: m.bodyText, ast: m.bodyAst },
+            id: m.id, visibility: m.visibility, direction: m.direction, author: { type: m.authorType, id: m.authorId,
+              // A teammate who answered in Slack without a Tickzy account: their Slack name (ADR-039).
+              name: names.get(`${m.authorType}:${m.authorId}`) ?? (m.authorType === "system" ? (m.meta as { slack_user_name?: string }).slack_user_name ?? null : null) }, body: { text: m.bodyText, ast: m.bodyAst },
             source: m.source, delivery_state: m.deliveryState, edited_at: m.editedAt?.toISOString() ?? null, meta: m.meta,
             attachments: filesOf.get(m.id) ?? [],
           } })),

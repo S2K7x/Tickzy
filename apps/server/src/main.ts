@@ -13,6 +13,9 @@ import { createPostmarkAccountClient } from "./lib/postmark-account.ts";
 import { searchIndexAvailable } from "./modules/search/service.ts";
 import { createFsStore, createS3Store, type ObjectStore } from "./lib/storage.ts";
 import { createClamdScanner } from "./lib/scanner.ts";
+import { createVault, localKeyWrapper, parseKeyring } from "./lib/vault.ts";
+import { createSlackApi } from "./lib/slack-api.ts";
+import { slackEventsChannel } from "./modules/slack/events-channel.ts";
 
 // Process roles (architecture §3): `api` (REST + WebSocket), `ingest` (provider webhooks), `worker` (jobs), or `all`
 // (solo-stage default: one process runs everything).
@@ -40,15 +43,19 @@ const fileStore: ObjectStore | null = config.ATTACHMENT_STORAGE === "s3"
   ? createS3Store({ endpoint: config.S3_ENDPOINT!, bucket: config.S3_BUCKET!, accessKeyId: config.S3_ACCESS_KEY_ID!, secretAccessKey: config.S3_SECRET_ACCESS_KEY!, region: config.S3_REGION })
   : config.ATTACHMENT_STORAGE === "fs" ? createFsStore(config.ATTACHMENT_FS_DIR!) : null;
 const scanner = config.ATTACHMENT_SCANNER === "clamav" ? createClamdScanner({ host: config.CLAMD_HOST, port: config.CLAMD_PORT }) : null;
+// Slack (ADR-038/039): one API client and vault for install (API role) and events (ingest + worker roles).
+const vault = config.TOKEN_ENCRYPTION_KEYS ? createVault(localKeyWrapper(parseKeyring(config.TOKEN_ENCRYPTION_KEYS))) : null;
+const slackApi = config.SLACK_CLIENT_ID && config.SLACK_CLIENT_SECRET ? createSlackApi({ clientId: config.SLACK_CLIENT_ID, clientSecret: config.SLACK_CLIENT_SECRET, baseUrl: config.SLACK_API_URL }) : null;
 // Inbound channels (provider webhooks), shared by the ingest role (receives) and the worker (processes).
 const ingest = createIngestRegistry([
   ...(config.INBOUND_EMAIL_DOMAIN && config.POSTMARK_INBOUND_USER && config.POSTMARK_INBOUND_PASSWORD
     ? [postmarkInboundChannel({ inboundDomain: config.INBOUND_EMAIL_DOMAIN, username: config.POSTMARK_INBOUND_USER, password: config.POSTMARK_INBOUND_PASSWORD,
       attachments: { store: fileStore !== null, scanner: scanner !== null } })]
     : []),
+  ...(slackApi && vault && config.SLACK_SIGNING_SECRET ? [slackEventsChannel({ signingSecret: config.SLACK_SIGNING_SECRET, api: slackApi, vault })] : []),
 ]);
 const app = await buildApp({
-  config, database, email: emailTransport, channels, ingest, files: fileStore,
+  config, database, email: emailTransport, channels, ingest, files: fileStore, slackApi,
   // Custom sending domains need the account token and outbound email (replies) to be useful.
   postmarkAccount: postmark && config.POSTMARK_ACCOUNT_TOKEN ? createPostmarkAccountClient({ accountToken: config.POSTMARK_ACCOUNT_TOKEN, baseUrl: config.POSTMARK_API_URL }) : null,
   surfaces: { api: roleArg === "api" || roleArg === "all", ingest: roleArg === "ingest" || roleArg === "all" },

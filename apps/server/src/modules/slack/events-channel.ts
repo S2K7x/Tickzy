@@ -1,0 +1,208 @@
+import { createHmac, timingSafeEqual } from "node:crypto";
+import { and, desc, eq, isNotNull, sql } from "drizzle-orm";
+import { newId } from "@tickzy/shared";
+import { schema, type Tx } from "@tickzy/db";
+import type { InboundChannel, StoredInboundEvent } from "../ingest/channel.ts";
+import { recordInboundMessage } from "../messages/inbound.ts";
+import { applyMessageToIssue, recordEvent } from "../issues/domain.ts";
+import { normalizeIdentityKey } from "../customers/resolution.ts";
+import { SlackApiError, type SlackApi, type SlackUser } from "../../lib/slack-api.ts";
+import { connectionContext, type Vault } from "../../lib/vault.ts";
+import { MAX_SLACK_TEXT, mentionedUsers, slackToPlain } from "./text.ts";
+
+/**
+ * Slack Events API (T-305a, ADR-039; threat model §6.2). Verify → parse → route by the receiving installation →
+ * process in the worker: customer/community channels only, thread mode, bots ignored, external users are customers,
+ * our own team's messages in an issue thread are team replies, edits/deletes honoured, uninstall revokes.
+ */
+export interface SlackEventsOptions { signingSecret: string; api: SlackApi; vault: Vault; now?: () => number; userCacheMs?: number }
+
+interface SlackMessage {
+  type?: string; subtype?: string; channel?: string; user?: string; text?: string; ts?: string; thread_ts?: string; bot_id?: string; app_id?: string;
+  deleted_ts?: string; files?: { name?: string; mimetype?: string; size?: number }[];
+  message?: { user?: string; text?: string; ts?: string; thread_ts?: string; bot_id?: string; app_id?: string; edited?: { user?: string; ts?: string } };
+  tokens?: { bot?: string[] };
+}
+interface StoredSlackEvent { api_app_id?: string; team_id?: string; event_id?: string; event?: SlackMessage }
+
+const HANDLED = new Set([undefined, "thread_broadcast", "file_share", "message_changed", "message_deleted"]);
+const TS_RE = /^\d{1,12}\.\d{1,9}$/;
+
+export function slackEventsChannel(opts: SlackEventsOptions): InboundChannel {
+  const now = opts.now ?? Date.now;
+  const cacheMs = opts.userCacheMs ?? 10 * 60_000;
+  const users = new Map<string, { at: number; user: SlackUser }>();
+
+  async function lookup(token: string, team: string, userId: string): Promise<SlackUser> {
+    const key = `${team}:${userId}`;
+    const hit = users.get(key);
+    if (hit && now() - hit.at < cacheMs) return hit.user;
+    const user = await opts.api.usersInfo(token, userId);
+    if (users.size > 5000) users.clear();
+    users.set(key, { at: now(), user });
+    return user;
+  }
+
+  return {
+    kind: "slack",
+    maxBodyBytes: 1024 * 1024,
+
+    verify({ raw, headers, now: at }) {
+      const ts = Number(headers["x-slack-request-timestamp"]);
+      const sig = String(headers["x-slack-signature"] ?? "");
+      if (!Number.isInteger(ts) || Math.abs(at / 1000 - ts) > 300 || !sig.startsWith("v0=")) return false;
+      const expected = Buffer.from(`v0=${createHmac("sha256", opts.signingSecret).update(`v0:${ts}:`).update(raw).digest("hex")}`);
+      const given = Buffer.from(sig);
+      return given.length === expected.length && timingSafeEqual(given, expected);
+    },
+
+    parse({ raw }) {
+      const p = JSON.parse(raw.toString("utf8")) as { type?: string; challenge?: unknown; event_id?: unknown; team_id?: unknown; api_app_id?: unknown;
+        authorizations?: { team_id?: unknown }[]; event?: SlackMessage };
+      if (p.type === "url_verification" && typeof p.challenge === "string") return { kind: "respond", status: 200, body: { challenge: p.challenge.slice(0, 500) } };
+      if (p.type !== "event_callback" || typeof p.event_id !== "string" || !p.event) return { kind: "ignore", reason: `type ${String(p.type)}` };
+      const team = typeof p.authorizations?.[0]?.team_id === "string" ? p.authorizations[0].team_id : p.team_id;
+      if (typeof team !== "string" || !team) throw new Error("no team");
+      const e = p.event;
+      if (e.type !== "message" && e.type !== "app_uninstalled" && e.type !== "tokens_revoked") return { kind: "ignore", reason: `event ${String(e.type)}` };
+      // Keep only what processing uses: no blocks, attachments or file URLs.
+      const text = (s: unknown) => (typeof s === "string" ? s.slice(0, MAX_SLACK_TEXT) : undefined);
+      const event: SlackMessage = {
+        type: e.type, subtype: e.subtype, channel: e.channel, user: e.user, text: text(e.text), ts: e.ts, thread_ts: e.thread_ts, bot_id: e.bot_id, app_id: e.app_id, deleted_ts: e.deleted_ts,
+        files: Array.isArray(e.files) ? e.files.slice(0, 20).map((f) => ({ name: String(f.name ?? "file").slice(0, 200), mimetype: String(f.mimetype ?? "").slice(0, 100), size: Number(f.size) || 0 })) : undefined,
+        message: e.message ? { user: e.message.user, text: text(e.message.text), ts: e.message.ts, thread_ts: e.message.thread_ts, bot_id: e.message.bot_id, app_id: e.message.app_id, edited: e.message.edited } : undefined,
+        tokens: e.tokens?.bot ? { bot: e.tokens.bot.slice(0, 50) } : undefined,
+      };
+      return { kind: "event", eventId: p.event_id.slice(0, 200), route: { by: "connection", externalTenantId: team }, payload: { api_app_id: p.api_app_id, team_id: team, event_id: p.event_id, event } };
+    },
+
+    async process(tx: Tx, ev: StoredInboundEvent) {
+      const p = ev.payload as StoredSlackEvent;
+      const e = p.event ?? {};
+      if (!ev.connectionId) return "ignored";
+      const [conn] = await tx.select().from(schema.channelConnections).where(eq(schema.channelConnections.id, ev.connectionId));
+      if (!conn || conn.status !== "active" || !conn.credentialsEnc) return "ignored";
+      // Only our own app's events count (team_id + api_app_id → installation, threat model §6.2).
+      if ((conn.settings as { app_id?: string }).app_id !== p.api_app_id) return "ignored";
+
+      if (e.type === "app_uninstalled" || (e.type === "tokens_revoked" && (e.tokens?.bot?.length ?? 0) > 0)) {
+        await tx.update(schema.channelConnections).set({ status: "revoked", credentialsEnc: null, updatedAt: new Date() }).where(eq(schema.channelConnections.id, conn.id));
+        await tx.update(schema.channelEndpoints).set({ status: "disabled", updatedAt: new Date() }).where(eq(schema.channelEndpoints.connectionId, conn.id));
+        await tx.insert(schema.auditLog).values({ id: newId("auditLog"), workspaceId: ev.workspaceId, actorType: "system", actorId: null, action: "slack.disconnected", targetType: "channel_connection", targetId: conn.id, metadata: { reason: e.type } });
+        return "processed";
+      }
+      if (e.type !== "message" || !HANDLED.has(e.subtype) || !e.channel) return "ignored";
+
+      const [endpoint] = await tx.select().from(schema.channelEndpoints).where(and(eq(schema.channelEndpoints.connectionId, conn.id),
+        eq(schema.channelEndpoints.kind, "slack_channel"), eq(schema.channelEndpoints.externalId, e.channel), eq(schema.channelEndpoints.status, "active")));
+      if (!endpoint || (endpoint.endpointType !== "customer" && endpoint.endpointType !== "community")) return "ignored";
+
+      if (e.subtype === "message_deleted") return deleteMessage(tx, ev.workspaceId, e.channel, e.deleted_ts);
+      if (e.subtype === "message_changed") return editMessage(tx, ev.workspaceId, e.channel, e.message);
+
+      // Loop guard: bots and apps (including our own replies) never become messages.
+      if (e.bot_id || e.app_id || !e.user || !e.ts || !TS_RE.test(e.ts)) return "ignored";
+      const { bot_token: token } = JSON.parse(opts.vault.open(conn.credentialsEnc, connectionContext(conn.workspaceId, conn.id))) as { bot_token: string };
+      let author: SlackUser;
+      try {
+        author = await lookup(token, conn.externalTenantId ?? "", e.user);
+      } catch (err) {
+        if (err instanceof SlackApiError && (err.error === "user_not_found" || err.error === "user_not_visible")) return "ignored";
+        throw err; // rate limits / outages: the queue retries the event
+      }
+      if (author.isBot) return "ignored";
+      const names = new Map<string, string>();
+      for (const id of mentionedUsers(e.text ?? "")) {
+        try { names.set(id, (await lookup(token, conn.externalTenantId ?? "", id)).name); } catch { /* keep the id */ }
+      }
+      let body = slackToPlain(e.text ?? "", (id) => names.get(id));
+      if (!body && e.files?.length) body = e.files.map((f) => `[file: ${f.name}]`).join("\n");
+      if (!body) return "ignored";
+      const threadKey = e.thread_ts && TS_RE.test(e.thread_ts) ? e.thread_ts : e.ts;
+      const externalId = `${e.channel}:${e.ts}`;
+      const meta = { slack_user_name: author.name, ...(e.files?.length ? { attachments: e.files.map((f) => ({ name: f.name, type: f.mimetype, size: f.size, inline: false })), attachments_imported: false } : {}) };
+
+      const external = author.isStranger || author.teamId !== conn.externalTenantId;
+      if (external) {
+        const slackKey = normalizeIdentityKey("slack", `${author.teamId}:${author.id}`);
+        if (author.email) await linkSlackToEmailContact(tx, ev.workspaceId, slackKey, author.email);
+        await recordInboundMessage(tx, ev.workspaceId, {
+          channel: "slack", threadKey, endpointId: endpoint.id, externalId, sender: { kind: "slack", key: slackKey, name: author.name },
+          body, endpointDefaultAccountId: endpoint.defaultAccountId, meta,
+        });
+        if (author.email) await addEmailIdentity(tx, ev.workspaceId, slackKey, author.email);
+        return "processed";
+      }
+      return recordTeamReply(tx, ev.workspaceId, { endpointId: endpoint.id, threadKey, externalId, body, author, meta });
+    },
+  };
+}
+
+/** A teammate answered in Slack, in a thread that already has an issue: the team's public reply (already delivered). */
+async function recordTeamReply(tx: Tx, workspaceId: string, m: { endpointId: string; threadKey: string; externalId: string; body: string; author: SlackUser; meta: Record<string, unknown> }) {
+  const [dup] = await tx.select({ id: schema.messages.id }).from(schema.messages).where(and(eq(schema.messages.source, "slack"), eq(schema.messages.externalId, m.externalId)));
+  if (dup) return "ignored" as const;
+  const [conversation] = await tx.select().from(schema.conversations).where(and(eq(schema.conversations.channelKind, "slack"),
+    eq(schema.conversations.endpointId, m.endpointId), eq(schema.conversations.externalThreadKey, m.threadKey)));
+  if (!conversation) return "ignored" as const; // team chatter, not a customer request
+  const [latest] = await tx.select({ issueId: schema.messages.issueId }).from(schema.messages)
+    .where(and(eq(schema.messages.conversationId, conversation.id), isNotNull(schema.messages.issueId))).orderBy(desc(schema.messages.createdAt)).limit(1);
+  if (!latest?.issueId) return "ignored" as const;
+  const [member] = m.author.email
+    ? await tx.select({ id: schema.users.id }).from(schema.users).innerJoin(schema.memberships, eq(schema.memberships.userId, schema.users.id))
+      .where(and(sql`lower(${schema.users.email}) = ${m.author.email}`, eq(schema.memberships.status, "active"))).limit(1)
+    : [];
+  const id = newId("message");
+  const now = new Date();
+  await tx.insert(schema.messages).values({
+    id, workspaceId, conversationId: conversation.id, issueId: latest.issueId, direction: "out", visibility: "public",
+    authorType: member ? "member" : "system", authorId: member?.id ?? null, bodyText: m.body, source: "slack", externalId: m.externalId,
+    deliveryState: "sent", createdAt: now, meta: { ...m.meta, sent_from_slack: true },
+  });
+  await tx.update(schema.conversations).set({ lastMessageAt: now }).where(eq(schema.conversations.id, conversation.id));
+  await applyMessageToIssue(tx, workspaceId, latest.issueId, "team_public", id, now);
+  await tx.insert(schema.outbox).values({ workspaceId, type: "message.created", payload: { message_id: id, issue_id: latest.issueId, visibility: "public", deliver: false, notify: false } });
+  return "processed" as const;
+}
+
+async function editMessage(tx: Tx, workspaceId: string, channel: string, message: SlackMessage["message"]) {
+  if (!message?.ts || message.bot_id || message.app_id) return "ignored" as const;
+  const [row] = await tx.select().from(schema.messages).where(and(eq(schema.messages.source, "slack"), eq(schema.messages.externalId, `${channel}:${message.ts}`)));
+  if (!row || row.deletedAt) return "ignored" as const;
+  const body = slackToPlain(message.text ?? "");
+  if (!body || body === row.bodyText) return "ignored" as const;
+  await tx.update(schema.messages).set({ bodyText: body, bodyAst: null, editedAt: new Date() }).where(eq(schema.messages.id, row.id));
+  if (row.issueId) await recordEvent(tx, workspaceId, row.issueId, "issue.message_edited", { type: "system", id: null }, { message_id: row.id, source: "slack" });
+  await tx.insert(schema.outbox).values({ workspaceId, type: "message.updated", payload: { message_id: row.id, issue_id: row.issueId } });
+  return "processed" as const;
+}
+
+/** Deletes are honoured for privacy: the text is erased; the timeline notes that a message was deleted. */
+async function deleteMessage(tx: Tx, workspaceId: string, channel: string, deletedTs: string | undefined) {
+  if (!deletedTs) return "ignored" as const;
+  const [row] = await tx.select().from(schema.messages).where(and(eq(schema.messages.source, "slack"), eq(schema.messages.externalId, `${channel}:${deletedTs}`)));
+  if (!row || row.deletedAt) return "ignored" as const;
+  await tx.update(schema.messages).set({ bodyText: "", bodyAst: null, deletedAt: new Date() }).where(eq(schema.messages.id, row.id));
+  if (row.issueId) await recordEvent(tx, workspaceId, row.issueId, "issue.message_deleted", { type: "system", id: null }, { message_id: row.id, source: "slack" });
+  await tx.insert(schema.outbox).values({ workspaceId, type: "message.updated", payload: { message_id: row.id, issue_id: row.issueId } });
+  return "processed" as const;
+}
+
+/** A Slack user whose verified email already belongs to a contact becomes that contact (one person, two channels). */
+async function linkSlackToEmailContact(tx: Tx, workspaceId: string, slackKey: string, email: string) {
+  const [has] = await tx.select({ id: schema.contactIdentities.id }).from(schema.contactIdentities)
+    .where(and(eq(schema.contactIdentities.kind, "slack"), eq(schema.contactIdentities.externalKey, slackKey)));
+  if (has) return;
+  const [byEmail] = await tx.select({ contactId: schema.contactIdentities.contactId }).from(schema.contactIdentities)
+    .where(and(eq(schema.contactIdentities.kind, "email"), eq(schema.contactIdentities.externalKey, email)));
+  if (!byEmail) return;
+  await tx.insert(schema.contactIdentities).values({ id: newId("contactIdentity"), workspaceId, contactId: byEmail.contactId, kind: "slack", externalKey: slackKey }).onConflictDoNothing();
+}
+
+/** Remember the Slack contact's verified email (lets email and Slack meet later), if no one else holds it. */
+async function addEmailIdentity(tx: Tx, workspaceId: string, slackKey: string, email: string) {
+  const [s] = await tx.select({ contactId: schema.contactIdentities.contactId }).from(schema.contactIdentities)
+    .where(and(eq(schema.contactIdentities.kind, "slack"), eq(schema.contactIdentities.externalKey, slackKey)));
+  if (!s) return;
+  await tx.insert(schema.contactIdentities).values({ id: newId("contactIdentity"), workspaceId, contactId: s.contactId, kind: "email", externalKey: email }).onConflictDoNothing();
+}

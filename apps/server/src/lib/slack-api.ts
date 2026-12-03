@@ -27,11 +27,16 @@ export interface SlackChannel {
   id: string; name: string; isPrivate: boolean; isMember: boolean; isExtShared: boolean; isArchived: boolean; numMembers: number | null;
 }
 
+export interface SlackUser {
+  id: string; teamId: string; isBot: boolean; isStranger: boolean; deleted: boolean; email: string | null; name: string;
+}
+
 export interface SlackApi {
   oauthAccess(code: string, redirectUri: string): Promise<SlackOAuthResult>;
   appsUninstall(token: string): Promise<void>;
   /** One page of channels the bot can see (public + private it was invited to). */
   conversationsList(token: string, cursor?: string): Promise<{ channels: SlackChannel[]; nextCursor: string | null }>;
+  usersInfo(token: string, user: string): Promise<SlackUser>;
 }
 
 export function createSlackApi(opts: { clientId: string; clientSecret: string; baseUrl?: string; fetchImpl?: typeof fetch; timeoutMs?: number }): SlackApi {
@@ -74,6 +79,16 @@ export function createSlackApi(opts: { clientId: string; clientSecret: string; b
       }] : []);
       const next = (b.response_metadata as { next_cursor?: unknown } | undefined)?.next_cursor;
       return { channels, nextCursor: typeof next === "string" && next ? next : null };
+    },
+    async usersInfo(token, user) {
+      const b = await call("users.info", { auth: `Bearer ${token}`, query: { user } });
+      const u = (b.user ?? {}) as { id?: unknown; team_id?: unknown; is_bot?: unknown; is_stranger?: unknown; deleted?: unknown; real_name?: unknown; name?: unknown;
+        profile?: { email?: unknown; display_name?: unknown; real_name?: unknown } };
+      if (typeof u.id !== "string") throw new SlackApiError("unexpected_user_response");
+      const pick = (...v: unknown[]) => v.find((x): x is string => typeof x === "string" && x.trim().length > 0)?.trim().slice(0, 200) ?? "";
+      const email = typeof u.profile?.email === "string" && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(u.profile.email) ? u.profile.email.toLowerCase().slice(0, 320) : null;
+      return { id: u.id, teamId: typeof u.team_id === "string" ? u.team_id : "", isBot: u.is_bot === true, isStranger: u.is_stranger === true, deleted: u.deleted === true,
+        email, name: pick(u.profile?.display_name, u.profile?.real_name, u.real_name, u.name) || u.id };
     },
   };
 }
