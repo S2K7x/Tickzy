@@ -276,7 +276,8 @@ function IssueView({ ws, issueRef, onBack, composerRef, resolveRef }: {
           <h2 className="m-0 text-lg font-semibold leading-snug">{i.title}</h2>
         </header>
         <div className="xl:hidden"><Details issue={i} ws={ws} update={update} memberName={memberName} collapsible /></div>
-        <ol aria-label="Timeline" className="m-0 flex min-h-0 flex-1 list-none flex-col gap-3 overflow-y-auto px-4 py-4 md:px-6">
+        {/* Focusable: a long timeline scrolls here and keyboard users must be able to scroll it (WCAG 2.1.1). */}
+        <ol aria-label="Timeline" tabIndex={0} className="m-0 flex min-h-0 flex-1 list-none flex-col gap-3 overflow-y-auto px-4 py-4 outline-none focus-visible:ring-2 focus-visible:ring-primary md:px-6">
           {timeline.isPending && <li role="status" className="text-sm text-muted">Loading conversation…</li>}
           {timeline.data?.data.map((item) => <TimelineRow key={`${item.kind}-${item.id}`} item={item} memberName={memberName} undeliverable={undeliverable} />)}
           {timeline.data?.truncated && <li className="text-xs text-muted">Older activity is not shown.</li>}

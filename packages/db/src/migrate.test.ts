@@ -28,6 +28,7 @@ describe("migrations", () => {
       "invitations",
       "issue_events",
       "issue_labels",
+      "issue_slack_threads",
       "issues",
       "labels",
       "login_tokens",

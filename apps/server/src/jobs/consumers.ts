@@ -8,6 +8,9 @@ import { processInboundEvent } from "../modules/ingest/processor.ts";
 import { scanAttachment } from "../modules/attachments/scan.ts";
 import type { ObjectStore } from "../lib/storage.ts";
 import type { Scanner } from "../lib/scanner.ts";
+import type { SlackApi } from "../lib/slack-api.ts";
+import type { Vault } from "../lib/vault.ts";
+import { postTriageThread } from "../modules/slack/triage.ts";
 
 /** Job payload produced by the outbox relay. */
 export interface OutboxJob {
@@ -21,18 +24,20 @@ export interface OutboxJob {
 export const DELIVER_MESSAGE_QUEUE = "deliver-message";
 export const PROCESS_INBOUND_QUEUE = "process-inbound";
 export const SCAN_ATTACHMENT_QUEUE = "scan-attachment";
+export const SLACK_TRIAGE_QUEUE = "slack-triage";
 
 /**
  * Central registry of event subscriptions and their consumers. Modules add entries here as they are built
  * (SLA recompute in M4, AI triage in M5, webhooks in M6 …).
  */
-export function registerConsumers(deps: { database: Database; queue: JobQueue; channels: DeliveryRegistry; ingest?: IngestRegistry | undefined; files?: { store: ObjectStore; scanner: Scanner | null } | null | undefined; log: (msg: string, err?: unknown) => void }): { subscriptions: Subscriptions; start(): Promise<void> } {
+export function registerConsumers(deps: { database: Database; queue: JobQueue; channels: DeliveryRegistry; ingest?: IngestRegistry | undefined; files?: { store: ObjectStore; scanner: Scanner | null } | null | undefined; slack?: { api: SlackApi; vault: Vault; appOrigin: string } | null | undefined; log: (msg: string, err?: unknown) => void }): { subscriptions: Subscriptions; start(): Promise<void> } {
   const ingest = deps.ingest ?? createIngestRegistry();
   const subscriptions = new Subscriptions()
     .subscribe("message.created", DELIVER_MESSAGE_QUEUE)
     .subscribe("message.retry_requested", DELIVER_MESSAGE_QUEUE)
     .subscribe("inbound.received", PROCESS_INBOUND_QUEUE)
-    .subscribe("attachment.received", SCAN_ATTACHMENT_QUEUE);
+    .subscribe("attachment.received", SCAN_ATTACHMENT_QUEUE)
+    .subscribe("issue.created", SLACK_TRIAGE_QUEUE);
   return {
     subscriptions,
     async start() {
@@ -52,6 +57,11 @@ export function registerConsumers(deps: { database: Database; queue: JobQueue; c
         if (!deps.files?.scanner) return;
         await scanAttachment(deps.database.db, deps.files.store, deps.files.scanner,
           { workspaceId: job.data.workspace_id, attachmentId: String(job.data.payload.attachment_id), finalAttempt: job.retryCount >= QUEUE_RETRY_LIMIT }, deps.log);
+      }, { concurrency: 2 });
+      // T-307: internal Slack triage thread per new issue (ADR-041). Without Slack configured: nothing to do.
+      await deps.queue.work<OutboxJob>(SLACK_TRIAGE_QUEUE, async (job) => {
+        if (!deps.slack) return;
+        await postTriageThread({ db: deps.database.db, ...deps.slack }, { workspaceId: job.data.workspace_id, issueId: String(job.data.payload.issue_id) });
       }, { concurrency: 2 });
     },
   };

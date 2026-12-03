@@ -37,6 +37,8 @@ export interface SlackApi {
   /** One page of channels the bot can see (public + private it was invited to). */
   conversationsList(token: string, cursor?: string): Promise<{ channels: SlackChannel[]; nextCursor: string | null }>;
   usersInfo(token: string, user: string): Promise<SlackUser>;
+  /** Sharing/state facts of one channel (ADR-041 leak guard). */
+  conversationsInfo(token: string, channel: string): Promise<{ shared: boolean; archived: boolean; member: boolean }>;
   /** Posts a message (JSON body); returns the channel and the new message's ts. */
   postMessage(token: string, message: { channel: string; text: string; thread_ts?: string | undefined; username?: string | undefined }): Promise<{ channel: string; ts: string }>;
 }
@@ -81,6 +83,14 @@ export function createSlackApi(opts: { clientId: string; clientSecret: string; b
       }] : []);
       const next = (b.response_metadata as { next_cursor?: unknown } | undefined)?.next_cursor;
       return { channels, nextCursor: typeof next === "string" && next ? next : null };
+    },
+    async conversationsInfo(token, channel) {
+      const b = await call("conversations.info", { auth: `Bearer ${token}`, query: { channel } });
+      const c = (b.channel ?? {}) as Record<string, unknown>;
+      // Any kind of sharing — current, org-wide or pending — counts as shared.
+      const pending = Array.isArray(c.pending_shared) && c.pending_shared.length > 0;
+      return { shared: c.is_shared === true || c.is_ext_shared === true || c.is_org_shared === true || c.is_pending_ext_shared === true || pending,
+        archived: c.is_archived === true, member: c.is_member === true };
     },
     async postMessage(token, m) {
       const b = await call("chat.postMessage", { auth: `Bearer ${token}`, json: { channel: m.channel, text: m.text, unfurl_links: false, unfurl_media: false,

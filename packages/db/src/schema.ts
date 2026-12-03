@@ -366,6 +366,20 @@ export const sendingDomains = pgTable("sending_domains", {
   createdAt: ts("created_at").notNull().defaultNow(),
 });
 
+/** One internal Slack triage thread per issue (0019, ADR-041). */
+export const issueSlackThreads = pgTable("issue_slack_threads", {
+  workspaceId: text("workspace_id").notNull(),
+  issueId: text("issue_id").notNull(),
+  endpointId: text("endpoint_id").notNull(),
+  channelId: text("channel_id").notNull(),
+  threadTs: text("thread_ts"),
+  state: text("state", { enum: ["posting", "posted", "skipped"] }).notNull(),
+  detail: text("detail"),
+  claimToken: text("claim_token"),
+  claimedAt: ts("claimed_at").notNull().defaultNow(),
+  postedAt: ts("posted_at"),
+}, (t) => [primaryKey({ columns: [t.workspaceId, t.issueId] })]);
+
 export const inboundEvents = pgTable("inbound_events", {
   id: text("id").primaryKey(),
   workspaceId: text("workspace_id").notNull(),

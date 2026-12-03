@@ -26,7 +26,8 @@ const fake = http.createServer((req, res) => {
     const method = url.pathname.replace("/api/", "");
     res.writeHead(200, { "content-type": "application/json" });
     if (method === "oauth.v2.access") return res.end(JSON.stringify({ ok: true, access_token: `xoxb-e2e-${RUN}`, token_type: "bot", scope: "channels:read", bot_user_id: "U0BOT", app_id: "A0APP", team: { id: TEAM, name: "Acme (Slack)" } }));
-    if (method === "conversations.list") return res.end(JSON.stringify({ ok: true, response_metadata: { next_cursor: "" }, channels: [{ id: "C0GLOBEX", name: "globex-support", is_member: true, is_ext_shared: true }] }));
+    if (method === "conversations.list") return res.end(JSON.stringify({ ok: true, response_metadata: { next_cursor: "" }, channels: [{ id: "C0GLOBEX", name: "globex-support", is_member: true, is_ext_shared: true }, { id: "C0TRIAGE", name: "support-triage", is_member: true, is_private: true }] }));
+    if (method === "conversations.info") return res.end(JSON.stringify({ ok: true, channel: { id: url.searchParams.get("channel"), is_member: true, is_shared: url.searchParams.get("channel") !== "C0TRIAGE" } }));
     if (method === "chat.postMessage") { const b = JSON.parse(raw); posts.push(b); return res.end(JSON.stringify({ ok: true, channel: b.channel, ts: `1733300000.${String(posts.length).padStart(6, "0")}` })); }
     if (method === "users.info") { const u = USERS[url.searchParams.get("user")]; return res.end(JSON.stringify(u ? { ok: true, user: u } : { ok: false, error: "user_not_found" })); }
     res.end(JSON.stringify({ ok: true }));
@@ -59,6 +60,8 @@ async function slackEvent(event) {
   await page.getByRole("button", { name: "Connect Slack" }).click();
   await page.getByText("Slack is connected.").waitFor({ timeout: 15000 });
   await page.getByRole("checkbox", { name: /globex-support/ }).check();
+  await page.getByRole("checkbox", { name: /support-triage/ }).check();
+  await page.getByLabel("Type of #support-triage").selectOption("triage");
   await page.getByRole("button", { name: "Save channels" }).click();
   await page.getByText("Channels saved.").waitFor();
   check(true, "Slack connected and #globex-support configured as a customer channel");
@@ -75,6 +78,16 @@ async function slackEvent(event) {
   const tl = page.getByRole("list", { name: "Timeline" });
   await tl.getByText("Hank Scorpio").first().waitFor();
   check(await page.getByText("Slack", { exact: true }).first().isVisible(), "issue shows its Slack channel");
+
+  // T-307: the worker posted a triage summary into the internal channel; a teammate's reply there is an internal note.
+  for (let i = 0; i < 60 && !posts.some((p) => p.channel === "C0TRIAGE"); i++) await page.waitForTimeout(250);
+  const summary = posts.find((p) => p.channel === "C0TRIAGE");
+  check(summary && !summary.thread_ts && /^\*New issue <http:\/\/localhost:4173\/inbox\?issue=[A-Z]+-1\|[A-Z]+-1>\* · from Hank Scorpio · via slack/.test(summary.text), "triage summary posted once into the internal channel, linked to the issue");
+  const summaryTs = `1733300000.${String(posts.indexOf(summary) + 1).padStart(6, "0")}`;
+  await slackEvent({ type: "message", channel: "C0TRIAGE", user: "U0ME", text: "Probably the S3 credentials rotation", ts: "1733200000.500100", thread_ts: summaryTs });
+  await tl.getByText("Probably the S3 credentials rotation").waitFor({ timeout: 20000 });
+  check(await tl.locator("li", { hasText: "Probably the S3 credentials rotation" }).getByText("Internal note").isVisible(), "a reply in the triage thread appears as an internal note (live)");
+  check(posts.filter((p) => p.channel === "C0GLOBEX").length === 0, "the triage note was not posted to the customer's channel");
 
   // A teammate answers in Slack, in the thread: the team's reply, live; the issue now waits on the customer.
   await slackEvent({ type: "message", channel: "C0GLOBEX", user: "U0ME", text: "On it, checking the logs", ts: "1733200001.000100", thread_ts: root });
@@ -94,8 +107,8 @@ async function slackEvent(event) {
   check(await page.getByText(/Sent to the customer's conversation\./).isVisible(), "composer says Slack replies are sent");
   await page.getByLabel("Reply to the customer").fill("Fixed: <!channel> the export works again");
   await page.getByRole("button", { name: "Send" }).click();
-  for (let i = 0; i < 60 && !posts.length; i++) await page.waitForTimeout(250);
-  const post = posts[0];
+  for (let i = 0; i < 60 && !posts.some((p) => p.channel === "C0GLOBEX"); i++) await page.waitForTimeout(250);
+  const post = posts.find((p) => p.channel === "C0GLOBEX");
   check(post && post.channel === "C0GLOBEX" && post.thread_ts === root, "reply posted into the customer's Slack thread");
   check(post && post.text === "Fixed: &lt;!channel&gt; the export works again", "agent text escaped (no @channel from Tickzy)");
   check(post && /\(Acme Cloud\)$/.test(post.username), `posted under the agent's name (${post && post.username})`);

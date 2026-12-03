@@ -74,6 +74,7 @@ if (roleArg === "worker" || roleArg === "all") {
     channels,
     ingest,
     files: fileStore ? { store: fileStore, scanner } : null,
+    slack: slackApi && vault ? { api: slackApi, vault, appOrigin: new URL(config.APP_ORIGIN).origin } : null,
     inboundRetentionDays: config.INBOUND_RETENTION_DAYS,
     log: (msg, err) => app.log.error({ err }, msg),
   });

@@ -6,6 +6,8 @@ import type { DeliveryRegistry } from "./modules/messages/delivery.ts";
 import type { IngestRegistry } from "./modules/ingest/channel.ts";
 import type { ObjectStore } from "./lib/storage.ts";
 import type { Scanner } from "./lib/scanner.ts";
+import type { SlackApi } from "./lib/slack-api.ts";
+import type { Vault } from "./lib/vault.ts";
 import { purgeInboundEvents } from "./modules/ingest/processor.ts";
 
 export interface Worker {
@@ -13,7 +15,7 @@ export interface Worker {
 }
 
 /** The `worker` process role (architecture §3): outbox relay + job consumers. */
-export async function startWorker(deps: { database: Database; queue: JobQueue; channels: DeliveryRegistry; ingest?: IngestRegistry; files?: { store: ObjectStore; scanner: Scanner | null } | null; inboundRetentionDays?: number; log: (msg: string, err?: unknown) => void; pollMs?: number }): Promise<Worker> {
+export async function startWorker(deps: { database: Database; queue: JobQueue; channels: DeliveryRegistry; ingest?: IngestRegistry; files?: { store: ObjectStore; scanner: Scanner | null } | null; slack?: { api: SlackApi; vault: Vault; appOrigin: string } | null; inboundRetentionDays?: number; log: (msg: string, err?: unknown) => void; pollMs?: number }): Promise<Worker> {
   await deps.queue.start();
   const consumers = registerConsumers(deps);
   await consumers.start();

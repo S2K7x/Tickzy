@@ -95,7 +95,11 @@ export function slackEventsChannel(opts: SlackEventsOptions): InboundChannel {
 
       const [endpoint] = await tx.select().from(schema.channelEndpoints).where(and(eq(schema.channelEndpoints.connectionId, conn.id),
         eq(schema.channelEndpoints.kind, "slack_channel"), eq(schema.channelEndpoints.externalId, e.channel), eq(schema.channelEndpoints.status, "active")));
-      if (!endpoint || (endpoint.endpointType !== "customer" && endpoint.endpointType !== "community")) return "ignored";
+      if (!endpoint || endpoint.endpointType === "internal") return "ignored";
+      const triage = endpoint.endpointType === "triage";
+      // Triage channels: only replies inside a Tickzy triage thread (or edits/deletes of them) matter (ADR-041).
+      const editOrDelete = e.subtype === "message_changed" || e.subtype === "message_deleted";
+      if (triage && !editOrDelete && !(e.thread_ts && e.ts && e.thread_ts !== e.ts)) return "ignored";
 
       if (e.subtype === "message_deleted") return deleteMessage(tx, ev.workspaceId, e.channel, e.deleted_ts);
       if (e.subtype === "message_changed") return editMessage(tx, ev.workspaceId, e.channel, e.message);
@@ -123,6 +127,11 @@ export function slackEventsChannel(opts: SlackEventsOptions): InboundChannel {
       const meta = { slack_user_name: author.name, ...(e.files?.length ? { attachments: e.files.map((f) => ({ name: f.name, type: f.mimetype, size: f.size, inline: false })), attachments_imported: false } : {}) };
 
       const external = author.isStranger || author.teamId !== conn.externalTenantId;
+      if (triage) {
+        // A customer can never write an internal note, even if the channel became shared later.
+        if (external) return "ignored";
+        return recordTriageNote(tx, ev.workspaceId, { endpointId: endpoint.id, threadTs: e.thread_ts!, externalId, body, author, meta });
+      }
       if (external) {
         const slackKey = normalizeIdentityKey("slack", `${author.teamId}:${author.id}`);
         if (author.email) await linkSlackToEmailContact(tx, ev.workspaceId, slackKey, author.email);
@@ -206,3 +215,31 @@ async function addEmailIdentity(tx: Tx, workspaceId: string, slackKey: string, e
   if (!s) return;
   await tx.insert(schema.contactIdentities).values({ id: newId("contactIdentity"), workspaceId, contactId: s.contactId, kind: "email", externalKey: email }).onConflictDoNothing();
 }
+
+/** A teammate's reply in an issue's triage thread: an internal note on the issue (never delivered — ADR-026/041). */
+async function recordTriageNote(tx: Tx, workspaceId: string, m: { endpointId: string; threadTs: string; externalId: string; body: string; author: SlackUser; meta: Record<string, unknown> }) {
+  const [thread] = await tx.select().from(schema.issueSlackThreads)
+    .where(and(eq(schema.issueSlackThreads.endpointId, m.endpointId), eq(schema.issueSlackThreads.threadTs, m.threadTs)));
+  if (!thread) return "ignored" as const;
+  const [dup] = await tx.select({ id: schema.messages.id }).from(schema.messages).where(and(eq(schema.messages.source, "slack"), eq(schema.messages.externalId, m.externalId)));
+  if (dup) return "ignored" as const;
+  // The note joins the issue's latest conversation, like a note written in Tickzy.
+  const [latest] = await tx.select({ conversationId: schema.messages.conversationId }).from(schema.messages)
+    .where(eq(schema.messages.issueId, thread.issueId)).orderBy(desc(schema.messages.createdAt)).limit(1);
+  if (!latest) return "ignored" as const;
+  const [member] = m.author.email
+    ? await tx.select({ id: schema.users.id }).from(schema.users).innerJoin(schema.memberships, eq(schema.memberships.userId, schema.users.id))
+      .where(and(sql`lower(${schema.users.email}) = ${m.author.email}`, eq(schema.memberships.status, "active"))).limit(1)
+    : [];
+  const id = newId("message");
+  const now = new Date();
+  await tx.insert(schema.messages).values({
+    id, workspaceId, conversationId: latest.conversationId, issueId: thread.issueId, direction: "out", visibility: "internal",
+    authorType: member ? "member" : "system", authorId: member?.id ?? null, bodyText: m.body, source: "slack", externalId: m.externalId,
+    deliveryState: null, createdAt: now, meta: { ...m.meta, from_slack_triage: true },
+  });
+  await applyMessageToIssue(tx, workspaceId, thread.issueId, "team_internal", id, now);
+  await tx.insert(schema.outbox).values({ workspaceId, type: "message.created", payload: { message_id: id, issue_id: thread.issueId, visibility: "internal", deliver: false, notify: false } });
+  return "processed" as const;
+}
+
