@@ -15,8 +15,11 @@ const VisitorMessage = z.object({ id: z.string(), from: z.enum(["visitor", "team
 const Identity = z.object({ user_id: z.string().trim().min(1).max(200), user_hash: z.string().max(128), email: z.string().max(320).optional(), name: z.string().max(100).optional() }).strict();
 const WidgetHeaders = z.object({ "tickzy-widget-key": z.string().max(64), authorization: z.string().max(200).optional() }).passthrough();
 
+/** Sessions + sends per widget key per minute: an abuse ceiling well above a busy site's page loads (ADR-043). */
+const PER_KEY_PER_MIN = 3000;
+
 /** Chat widget (T-308a, ADR-043): admin settings under /v1, the public visitor API under /widget/v1. */
-export function widgetRoutes(db: Db, vault: Vault | null, opts: { store: RateLimitStore; now?: () => number; perKeyPerMin?: number; sendsPerVisitorPerMin?: number; newVisitorsPerIpPerMin?: number }) {
+export function widgetRoutes(db: Db, vault: Vault | null, opts: { store: RateLimitStore; install?: { loader_url: string; integrity: string } | null; now?: () => number; perKeyPerMin?: number; pollsPerVisitorPerMin?: number; sendsPerVisitorPerMin?: number; newVisitorsPerIpPerMin?: number }) {
   const admin = createWidgetService(db, vault);
   const visitors = createVisitorService(db, vault);
   const now = opts.now ?? Date.now;
@@ -40,8 +43,9 @@ export function widgetRoutes(db: Db, vault: Vault | null, opts: { store: RateLim
     const r = app.withTypeProvider<ZodTypeProvider>();
     // ---- admin (channels:manage, audited)
     r.get("/v1/channels/widget", {
-      schema: { tags: ["channels"], summary: "The workspace's chat widget (no secret)", headers: WorkspaceHeader, response: { 200: z.object({ configured: z.boolean(), widget: Widget.nullable() }) } },
-    }, async (req) => admin.get(await requireMember(db, req, "channels:manage")));
+      schema: { tags: ["channels"], summary: "The workspace's chat widget (no secret)", headers: WorkspaceHeader, response: { 200: z.object({ configured: z.boolean(), widget: Widget.nullable(),
+        install: z.object({ loader_url: z.string(), integrity: z.string() }).nullable() }) } },
+    }, async (req) => ({ ...(await admin.get(await requireMember(db, req, "channels:manage"))), install: opts.install ?? null }));
     r.post("/v1/channels/widget", {
       schema: { tags: ["channels"], summary: "Create the chat widget (returns its identity secret once; it can be revealed again)", headers: WorkspaceHeader,
         body: z.object({ name: z.string().trim().max(80).optional(), allowed_origins: z.array(z.string().max(200)).max(20).optional() }).strict(),
@@ -68,7 +72,7 @@ export function widgetRoutes(db: Db, vault: Vault | null, opts: { store: RateLim
           widget: z.object({ name: z.string(), greeting: z.string() }), messages: z.array(VisitorMessage) }) } },
     }, async (req, reply) => {
       const t = await target(req);
-      limit(reply, `widget-key:${t.endpointId}`, opts.perKeyPerMin ?? 600, "Too many requests for this widget");
+      limit(reply, `widget-key:${t.endpointId}`, opts.perKeyPerMin ?? PER_KEY_PER_MIN, "Too many requests for this widget");
       // Each tokenless session may create a visitor row: a tighter per-IP cap on top of the global per-IP limit.
       if (!tokenOf(req)) limit(reply, `widget-new:${req.ip}`, opts.newVisitorsPerIpPerMin ?? 30, "Too many new chat sessions from this network");
       return visitors.session(t, tokenOf(req), req.body.identity);
@@ -78,8 +82,11 @@ export function widgetRoutes(db: Db, vault: Vault | null, opts: { store: RateLim
         querystring: z.object({ after: z.string().max(64).optional() }), response: { 200: z.object({ messages: z.array(VisitorMessage) }) } },
     }, async (req, reply) => {
       const t = await target(req);
-      limit(reply, `widget-key:${t.endpointId}`, opts.perKeyPerMin ?? 600, "Too many requests for this widget");
-      return visitors.list(t, tokenOf(req), req.query.after);
+      // Polling is limited per visitor (the frame polls every few seconds while open), not per widget: a busy site's
+      // visitors must not exhaust each other's budget. The global per-IP limit still applies.
+      const token = tokenOf(req);
+      if (token) limit(reply, `widget-poll:${token.slice(0, 16)}`, opts.pollsPerVisitorPerMin ?? 60, "Too many requests for this chat");
+      return visitors.list(t, token, req.query.after);
     });
     r.post("/widget/v1/messages", {
       schema: { tags: ["widget"], summary: "Send a message as the visitor (idempotent per client_message_id)", security: [], headers: WidgetHeaders,
@@ -88,7 +95,7 @@ export function widgetRoutes(db: Db, vault: Vault | null, opts: { store: RateLim
         response: { 201: VisitorMessage.extend({ duplicate: z.boolean() }) } },
     }, async (req, reply) => {
       const t = await target(req);
-      limit(reply, `widget-key:${t.endpointId}`, opts.perKeyPerMin ?? 600, "Too many requests for this widget");
+      limit(reply, `widget-key:${t.endpointId}`, opts.perKeyPerMin ?? PER_KEY_PER_MIN, "Too many requests for this widget");
       const token = tokenOf(req);
       if (token) limit(reply, `widget-visitor:${token.slice(0, 16)}`, opts.sendsPerVisitorPerMin ?? 20, "You are sending messages too quickly");
       return reply.code(201).send(await visitors.send(t, token, req.body));

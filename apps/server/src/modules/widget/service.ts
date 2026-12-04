@@ -194,9 +194,12 @@ export function createVisitorService(db: Db, vault: Vault | null) {
         if (verifiedUser) {
           const key = identityKeyOf(v!);
           const email = identity?.email?.trim().toLowerCase();
-          if (email && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) && email.length <= 320) {
-            await linkIdentityToEmailContact(tx, target.workspaceId, "widget", key, email);
-          }
+          const verifiedEmail = email && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) && email.length <= 320 ? email : null;
+          if (verifiedEmail) await linkIdentityToEmailContact(tx, target.workspaceId, "widget", key, verifiedEmail);
+          // What the host vouches for (signed session) names the contact on the first message and joins it by email.
+          const displayName = identity?.name?.trim().slice(0, 100) || null;
+          await tx.update(schema.widgetVisitors).set({ verifiedEmail, displayName }).where(eq(schema.widgetVisitors.id, v!.id));
+          v = { ...v!, verifiedEmail, displayName };
         }
         await tx.update(schema.widgetVisitors).set({ lastSeenAt: new Date() }).where(eq(schema.widgetVisitors.id, v!.id));
         const [endpoint] = await tx.select().from(schema.channelEndpoints).where(eq(schema.channelEndpoints.id, target.endpointId));
@@ -217,7 +220,7 @@ export function createVisitorService(db: Db, vault: Vault | null) {
       });
     },
 
-    async send(target: WidgetTarget, token: string | null, input: { body: string; client_message_id: string; name?: string | undefined; email?: string | undefined; identity?: VisitorIdentity | undefined }) {
+    async send(target: WidgetTarget, token: string | null, input: { body: string; client_message_id: string; name?: string | undefined; email?: string | undefined }) {
       return withWorkspace(db, { workspaceId: target.workspaceId }, async (tx) => {
         const v = await visitorByToken(tx, target, token);
         if (!v) throw new AppError("unauthenticated", "Unknown visitor");
@@ -228,7 +231,7 @@ export function createVisitorService(db: Db, vault: Vault | null) {
         const typedEmail = input.email?.trim().toLowerCase();
         const result = await recordInboundMessage(tx, target.workspaceId, {
           channel: "widget", threadKey: threadKeyOf(v), endpointId: target.endpointId, externalId: `${v.id}:${input.client_message_id}`,
-          sender: { kind: "widget", key, name: input.name?.trim().slice(0, 100) || (v.externalUserId ? undefined : "Website visitor") },
+          sender: { kind: "widget", key, name: (v.externalUserId ? v.displayName : input.name?.trim().slice(0, 100)) || (v.externalUserId ? undefined : "Website visitor") },
           body, endpointDefaultAccountId: endpoint?.defaultAccountId ?? null, trustSenderDomain: false,
           // An address an anonymous visitor typed is shown, never trusted (TM-11).
           meta: { ...(v.externalUserId ? { identity_verified: true } : { identity_verified: false, ...(typedEmail && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(typedEmail) ? { unverified_email: typedEmail.slice(0, 320) } : {}) }) },
@@ -238,7 +241,7 @@ export function createVisitorService(db: Db, vault: Vault | null) {
             .where(and(eq(schema.contactIdentities.kind, "widget"), eq(schema.contactIdentities.externalKey, key)));
           if (ident) await tx.update(schema.widgetVisitors).set({ contactId: ident.contactId }).where(eq(schema.widgetVisitors.id, v.id));
         }
-        if (v.externalUserId && input.identity?.email) await addEmailIdentity(tx, target.workspaceId, "widget", key, input.identity.email);
+        if (v.externalUserId && v.verifiedEmail) await addEmailIdentity(tx, target.workspaceId, "widget", key, v.verifiedEmail);
         const [m] = await tx.select().from(schema.messages).where(inArray(schema.messages.id, [result.messageId]));
         return { id: m!.id, from: "visitor" as const, author: null, body: m!.bodyText, created_at: m!.createdAt.toISOString(), duplicate: result.duplicate };
       });

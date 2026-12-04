@@ -19,7 +19,7 @@ describe("Settings › Chat widget", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Create chat widget" }));
     expect((await screen.findByLabelText("Identity secret")).textContent).toBe("s3cr3t-value");
     expect(screen.getByText(WIDGET.key)).toBeTruthy();
-    expect(screen.getByText(/embeddable widget script is not available yet/)).toBeTruthy();
+    expect(screen.getByText(/embeddable widget is not available on this server yet/)).toBeTruthy();
     fireEvent.change(screen.getByLabelText(/Allowed websites/), { target: { value: "https://app.globex.com\nhttp://localhost:4174, " } });
     fireEvent.click(screen.getByRole("button", { name: "Save widget" }));
     await vi.waitFor(() => expect(calls.find((c) => c.method === "PATCH")?.body).toEqual({ name: "Acme Cloud", greeting: "", allowed_origins: ["https://app.globex.com", "http://localhost:4174"] }));
@@ -40,6 +40,16 @@ describe("Settings › Chat widget", () => {
     expect(calls.some((c) => c.url.endsWith("/rotate"))).toBe(false);
     fireEvent.click(screen.getByRole("button", { name: "Confirm new secret" }));
     await vi.waitFor(() => expect(screen.getByLabelText("Identity secret").textContent).toBe("new-secret"));
+  });
+
+  it("shows the install snippet with the loader's integrity, and warns while no website is allowed", async () => {
+    mockApi({ ...session, "GET /v1/channels/widget": { status: 200, body: { configured: true, widget: WIDGET,
+      install: { loader_url: "https://widget.tickzy.test/widget/loader.v1.js", integrity: "sha384-abc" } } } } as never);
+    await renderAt("/settings/widget");
+    const snippet = await screen.findByLabelText("Install snippet");
+    expect(snippet.textContent).toBe(`<script src="https://widget.tickzy.test/widget/loader.v1.js" data-tickzy-key="${WIDGET.key}"\n  integrity="sha384-abc" crossorigin="anonymous" async></script>`);
+    expect(screen.getByRole("alert").textContent).toMatch(/Add at least one allowed website/);
+    expect(screen.getByLabelText("Identify example").textContent).toContain("window.Tickzy.identify(");
   });
 
   it("says so honestly when the server cannot store widget secrets", async () => {

@@ -34,6 +34,7 @@ import { createVault, localKeyWrapper, parseKeyring } from "./lib/vault.ts";
 import { createSlackApi, type SlackApi } from "./lib/slack-api.ts";
 import { createSlackService } from "./modules/slack/service.ts";
 import { slackRoutes } from "./modules/slack/routes.ts";
+import { installInfo, loadWidgetBundle, registerWidgetHostGuard, widgetFrameRoutes } from "./modules/widget/frame-routes.ts";
 import { widgetRoutes } from "./modules/widget/routes.ts";
 import { fileRoutes, registerFilesHostGuard } from "./modules/attachments/routes.ts";
 import { viewRoutes } from "./modules/views/routes.ts";
@@ -44,7 +45,7 @@ import { createApiTokenService } from "./modules/api-tokens/service.ts";
 
 export interface AppDeps {
   config: Pick<Config, "LOG_LEVEL" | "AUTH_DEV_MODE" | "APP_ORIGIN" | "ALLOWED_ORIGINS" | "COOKIE_SECURE" | "TRUST_PROXY" | "RATE_LIMIT_PER_MIN" | "RATE_LIMIT_IP_PER_MIN" | "RATE_LIMIT_AUTH_PER_MIN"> &
-    Partial<Pick<Config, "INGEST_PER_WORKSPACE_PER_MIN" | "INBOUND_EMAIL_DOMAIN" | "FILES_ORIGIN" | "FILES_SIGNING_SECRET" | "NODE_ENV" | "EMAIL_FROM_ADDRESS" | "SLACK_CLIENT_ID" | "SLACK_CLIENT_SECRET" | "SLACK_API_URL" | "TOKEN_ENCRYPTION_KEYS">> &
+    Partial<Pick<Config, "INGEST_PER_WORKSPACE_PER_MIN" | "INBOUND_EMAIL_DOMAIN" | "FILES_ORIGIN" | "FILES_SIGNING_SECRET" | "WIDGET_ORIGIN" | "NODE_ENV" | "EMAIL_FROM_ADDRESS" | "SLACK_CLIENT_ID" | "SLACK_CLIENT_SECRET" | "SLACK_API_URL" | "TOKEN_ENCRYPTION_KEYS">> &
     Partial<Pick<Config, "GOOGLE_CLIENT_ID" | "GOOGLE_CLIENT_SECRET" | "GOOGLE_ISSUER" | "MICROSOFT_CLIENT_ID" | "MICROSOFT_CLIENT_SECRET" | "MICROSOFT_ISSUER">>;
   database: Database;
   email: EmailTransport;
@@ -103,6 +104,9 @@ export async function buildApp({ config, database, email, rateLimitStore = new M
     ? createFileLinks({ origin: config.FILES_ORIGIN, secret: config.FILES_SIGNING_SECRET, ...(now ? { now } : {}) })
     : null;
   if (fileLinks) registerFilesHostGuard(app, fileLinks);
+  // Chat widget bundle (T-308b, ADR-043): its own origin, guarded the same way.
+  const widgetBundle = config.WIDGET_ORIGIN ? loadWidgetBundle(config.WIDGET_ORIGIN) : null;
+  if (widgetBundle) registerWidgetHostGuard(app, widgetBundle);
   registerRateLimitBeforeAuth(app, limits, rateLimitStore, now);
   const apiTokens = createApiTokenService(database.db);
   registerAuth(app, { devMode: config.AUTH_DEV_MODE, sessions: auth, apiTokens, cookieSecure: config.COOKIE_SECURE, allowedOrigins: allowedOrigins(config) });
@@ -146,7 +150,8 @@ export async function buildApp({ config, database, email, rateLimitStore = new M
   const slackService = createSlackService({ db: database.db, api: slack, vault, clientId: config.SLACK_CLIENT_ID, redirectUri: `${publicOrigin}/v1/channels/slack/oauth/callback`, ...(now ? { now } : {}) });
   await app.register(slackRoutes(database.db, slackService, { cookieSecure: config.COOKIE_SECURE, publicOrigin }));
   // Chat widget (T-308a, ADR-043): admin settings + the public visitor API.
-  await app.register(widgetRoutes(database.db, vault, { store: rateLimitStore, ...(now ? { now } : {}) }));
+  await app.register(widgetRoutes(database.db, vault, { store: rateLimitStore, install: installInfo(widgetBundle), ...(now ? { now } : {}) }));
+  if (widgetBundle) await app.register(widgetFrameRoutes(database.db, widgetBundle));
   await app.register(searchRoutes(database.db));
   await app.register(taxonomyRoutes(database.db));
   await app.register(viewRoutes(database.db));

@@ -1,0 +1,83 @@
+/* Chat widget frame (T-308b). Same palette as the agent app (design tokens, light + dark); no external fonts. */
+:root {
+  color-scheme: normal;
+  --surface: #ffffff;
+  --surface-2: #f6f6f7;
+  --border: #e6e6e9;
+  --text: #17171a;
+  --muted: #5f5f68;
+  --primary: #111113;
+  --primary-text: #ffffff;
+  --accent: #4f46e5;
+  --accent-text: #ffffff;
+  --danger: #c2262e;
+  --danger-text: #ffffff;
+  --shadow: 0 12px 40px rgb(0 0 0 / 0.18);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --surface: #18181b;
+    --surface-2: #1f1f23;
+    --border: #2a2a30;
+    --text: #f2f2f4;
+    --muted: #a1a1aa;
+    --primary: #f2f2f4;
+    --primary-text: #111113;
+    --accent: #8b85ff;
+    --accent-text: #111113;
+    --danger: #ff8a8f;
+    --danger-text: #111113;
+    --shadow: 0 12px 40px rgb(0 0 0 / 0.6);
+  }
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: transparent; }
+body { font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; color: var(--text); }
+.tz-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.tz-root { position: fixed; inset: 0; }
+.tz-launcher {
+  position: absolute; right: 20px; bottom: 20px; width: 56px; height: 56px; border: 0; border-radius: 50%;
+  background: var(--accent); color: var(--accent-text); font-size: 24px; cursor: pointer; box-shadow: var(--shadow);
+}
+.tz-launcher:focus-visible, .tz-close:focus-visible, .tz-send:focus-visible { outline: 3px solid var(--text); outline-offset: 2px; }
+.tz-badge {
+  position: absolute; top: -2px; right: -2px; min-width: 20px; height: 20px; padding: 0 5px; border-radius: 10px;
+  background: var(--danger); color: var(--danger-text); font-size: 12px; font-weight: 700; line-height: 20px;
+}
+.tz-panel {
+  position: absolute; inset: 12px; display: flex; flex-direction: column; overflow: hidden;
+  border: 1px solid var(--border); border-radius: 16px; background: var(--surface); box-shadow: var(--shadow);
+}
+.tz-standalone .tz-panel { inset: 0; border-radius: 0; box-shadow: none; max-width: 640px; margin: 0 auto; }
+.tz-panel[hidden], .tz-launcher[hidden], .tz-badge[hidden], .tz-greeting[hidden] { display: none; }
+.tz-header { display: flex; align-items: center; gap: 8px; padding: 12px 12px 12px 16px; border-bottom: 1px solid var(--border); }
+.tz-title { flex: 1; margin: 0; font-size: 15px; font-weight: 600; overflow-wrap: anywhere; }
+.tz-close {
+  width: 36px; height: 36px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface);
+  color: var(--text); font-size: 20px; line-height: 1; cursor: pointer;
+}
+.tz-standalone .tz-close { display: none; }
+.tz-greeting { margin: 0; padding: 12px 16px 0; color: var(--muted); overflow-wrap: anywhere; }
+.tz-log { flex: 1; padding: 12px 16px; overflow-y: auto; }
+.tz-list { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 10px; }
+.tz-log:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.tz-msg { display: flex; flex-direction: column; gap: 2px; max-width: 85%; }
+.tz-visitor { align-self: flex-end; align-items: flex-end; }
+.tz-who { font-size: 12px; color: var(--muted); }
+.tz-body { padding: 8px 12px; border-radius: 12px; background: var(--surface-2); white-space: pre-wrap; overflow-wrap: anywhere; }
+.tz-visitor .tz-body { background: var(--primary); color: var(--primary-text); }
+.tz-pending .tz-body { opacity: 0.7; }
+.tz-meta { font-size: 12px; color: var(--muted); }
+.tz-status { margin: 0; padding: 0 16px; font-size: 13px; color: var(--danger); }
+.tz-status:empty { display: none; }
+.tz-form { display: flex; gap: 8px; align-items: flex-end; padding: 12px; border-top: 1px solid var(--border); }
+.tz-input {
+  flex: 1; min-height: 44px; max-height: 140px; resize: none; padding: 10px 12px; border: 1px solid var(--border);
+  border-radius: 10px; background: var(--surface); color: var(--text); font: inherit;
+}
+.tz-input:focus { outline: 2px solid var(--accent); outline-offset: 0; }
+.tz-send {
+  height: 44px; padding: 0 16px; border: 0; border-radius: 10px; background: var(--primary); color: var(--primary-text);
+  font: inherit; font-weight: 600; cursor: pointer;
+}
+@media (max-width: 480px) { .tz-panel { inset: 0; border-radius: 0; } }

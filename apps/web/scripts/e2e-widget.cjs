@@ -1,15 +1,29 @@
-// Real-stack check of T-308a (chat widget settings + visitor API, ADR-043). Server needs TOKEN_ENCRYPTION_KEYS.
+// Real-stack check of T-308a (chat widget settings + visitor API, ADR-043). Server needs TOKEN_ENCRYPTION_KEYS and
+// WIDGET_ORIGIN=http://widget.localhost:3000 (or set WIDGET_HOST to the widget origin's host).
 // Usage: node scripts/e2e-widget.cjs <server-log-path> <screenshot-dir>
 const crypto = require("crypto");
+const http = require("http");
 const path = require("path");
 const { chromium, BASE, API, createRun } = require("./e2e-lib.cjs");
 const [logPath, shots] = process.argv.slice(2);
 const { check, axeCheck, noOverflow, signUpWithWorkspace, finish } = createRun(logPath);
 const RUN = Date.now().toString(36);
 let n = 0;
-async function visitor(method, url, key, token, body) {
-  const res = await fetch(`${API}/widget/v1${url}`, { method, headers: { "tickzy-widget-key": key, ...(token ? { authorization: `Visitor ${token}` } : {}), ...(body ? { "content-type": "application/json" } : {}) }, ...(body ? { body: JSON.stringify(body) } : {}) });
-  return { status: res.status, body: await res.json().catch(() => null) };
+// With WIDGET_ORIGIN configured (T-308b) the visitor API is served only on the widget host: address it by Host header.
+const WIDGET_HOST = process.env.WIDGET_HOST ?? "widget.localhost:3000";
+function visitor(method, url, key, token, body) {
+  const api = new URL(API);
+  const payload = body ? JSON.stringify(body) : null;
+  return new Promise((resolve, reject) => {
+    const req = http.request({ hostname: api.hostname, port: api.port, path: `/widget/v1${url}`, method,
+      headers: { host: WIDGET_HOST, "tickzy-widget-key": key, ...(token ? { authorization: `Visitor ${token}` } : {}), ...(payload ? { "content-type": "application/json" } : {}) } }, (res) => {
+      let raw = "";
+      res.on("data", (c) => (raw += c));
+      res.on("end", () => { let parsed = null; try { parsed = JSON.parse(raw); } catch { /* not JSON */ } resolve({ status: res.statusCode, body: parsed }); });
+    });
+    req.on("error", reject);
+    req.end(payload ?? undefined);
+  });
 }
 const say = (key, token, text) => visitor("POST", "/messages", key, token, { body: text, client_message_id: `e2e${RUN}${++n}` });
 

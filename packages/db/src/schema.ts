@@ -387,6 +387,8 @@ export const widgetVisitors = pgTable("widget_visitors", {
   endpointId: text("endpoint_id").notNull(),
   tokenHash: text("token_hash").notNull(),
   externalUserId: text("external_user_id"),
+  verifiedEmail: text("verified_email"),
+  displayName: text("display_name"),
   contactId: text("contact_id"),
   createdAt: ts("created_at").notNull().defaultNow(),
   lastSeenAt: ts("last_seen_at").notNull().defaultNow(),

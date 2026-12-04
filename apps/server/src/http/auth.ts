@@ -75,6 +75,9 @@ export function registerAuth(app: FastifyInstance, opts: AuthOptions): void {
   app.decorateRequest("principal", null);
   app.addHook("onRequest", async (req, reply) => {
     req.principal = null;
+    // The chat widget (ADR-043) is called from customers' sites through the widget frame: it never uses cookies or
+    // a principal (widget key + visitor token instead), so session auth and its Origin rule do not apply to it.
+    if (req.url.startsWith("/widget/")) return;
     const origin = req.headers.origin;
     const mutating = !SAFE_METHODS.has(req.method);
     if (mutating && origin !== undefined && !allowed.has(origin)) {

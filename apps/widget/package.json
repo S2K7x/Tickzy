@@ -1,0 +1,16 @@
+{
+  "name": "@tickzy/widget",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Chat widget (T-308b, ADR-043): plain browser JS served as-is from WIDGET_ORIGIN — no framework, no build step.",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "jsdom": "^31.0.1",
+    "typescript": "5.9.3",
+    "vitest": "^5.1.1"
+  }
+}

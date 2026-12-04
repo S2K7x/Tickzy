@@ -147,6 +147,15 @@ describe("identity verification (HMAC, TM-11)", () => {
     expect((await t.owner.query("SELECT author_id FROM messages WHERE id = $1", [m.json().id])).rows[0].author_id).toBe(contact);
   });
 
+  it("a verified user with no contact yet gets one named and emailed as the host vouched (regression)", async () => {
+    const s = await visitor("POST", "/session", null, { identity: { user_id: "user-new", user_hash: signUser(secret, "user-new"), email: "Lee@Initech.com", name: "Lee Park" } });
+    const m = await say(s.json().visitor_token, "First message from Lee", { name: "Typed name is ignored" });
+    const author = (await t.owner.query("SELECT author_id FROM messages WHERE id = $1", [m.json().id])).rows[0].author_id;
+    expect((await t.owner.query("SELECT name FROM contacts WHERE id = $1", [author])).rows[0].name).toBe("Lee Park");
+    const ids = await t.owner.query("SELECT kind, external_key FROM contact_identities WHERE contact_id = $1 ORDER BY kind", [author]);
+    expect(ids.rows.map((r) => `${r.kind}:${r.external_key.replace(/^che_\w+:/, "")}`)).toEqual(["email:lee@initech.com", "widget:user-new"]);
+  });
+
   it("the same user on another browser sees the same conversation", async () => {
     const s = await visitor("POST", "/session", null, { identity: { user_id: "user-42", user_hash: signUser(secret, "user-42") } });
     expect(s.json().messages.map((m: { body: string }) => m.body)).toEqual(["Hello from Dana"]);

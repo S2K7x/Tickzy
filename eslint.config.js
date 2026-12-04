@@ -15,6 +15,12 @@ export default tseslint.config(
     },
   },
   {
+    // The chat widget is plain browser JS typechecked by tsc (`checkJs`, apps/widget/tsconfig.json), which already
+    // rejects undefined names; no-undef would need a browser globals list (typescript-eslint's own recommendation).
+    files: ["apps/widget/**/*.js"],
+    rules: { "no-undef": "off" },
+  },
+  {
     rules: {
       "@typescript-eslint/no-unused-vars": ["error", { argsIgnorePattern: "^_" }],
       // Module boundary rule (ADR-001): server modules may not import other modules' internals.

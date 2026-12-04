@@ -65,6 +65,8 @@ const ConfigSchema = z
     ATTACHMENT_SCANNER: z.enum(["none", "clamav"]).default("none"),
     /** Separate origin that serves attachment bytes (ADR-036, SEC-14) and the key that signs its short-lived links. */
     FILES_ORIGIN: z.url().optional(),
+    /** Separate origin that serves the chat widget's iframe, loader and visitor API (ADR-043, T-308b). */
+    WIDGET_ORIGIN: z.url().optional(),
     FILES_SIGNING_SECRET: z.string().min(32, "use at least 32 random characters").max(200).optional(),
     CLAMD_HOST: z.string().min(1).default("127.0.0.1"),
     CLAMD_PORT: z.coerce.number().int().min(1).max(65535).default(3310),
@@ -132,6 +134,16 @@ const ConfigSchema = z
       }
       if (c.NODE_ENV === "production" && files.protocol !== "https:") {
         ctx.addIssue({ code: "custom", path: ["FILES_ORIGIN"], message: "FILES_ORIGIN must use https in production" });
+      }
+    }
+    if (c.WIDGET_ORIGIN) {
+      const widget = new URL(c.WIDGET_ORIGIN);
+      const others = [...allowedOrigins(c), ...(c.FILES_ORIGIN ? [c.FILES_ORIGIN] : [])];
+      if (others.some((o) => new URL(o).host === widget.host)) {
+        ctx.addIssue({ code: "custom", path: ["WIDGET_ORIGIN"], message: "WIDGET_ORIGIN must be a different host from the app and the files origin (the widget runs inside customers' sites)" });
+      }
+      if (c.NODE_ENV === "production" && widget.protocol !== "https:") {
+        ctx.addIssue({ code: "custom", path: ["WIDGET_ORIGIN"], message: "WIDGET_ORIGIN must use https in production" });
       }
     }
     if (!!c.SLACK_CLIENT_ID !== !!c.SLACK_CLIENT_SECRET || (!!c.SLACK_CLIENT_ID && !c.SLACK_SIGNING_SECRET)) {

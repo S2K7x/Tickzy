@@ -8,6 +8,7 @@ const smallButton = "inline-flex h-9 items-center justify-center rounded-[10px] 
 const primaryButton = "inline-flex h-11 items-center justify-center rounded-[10px] bg-primary px-4 text-sm font-semibold text-primary-fg disabled:opacity-60";
 const input = "h-10 w-full rounded-[10px] border border-line bg-surface px-3 text-sm";
 
+interface Install { loader_url: string; integrity: string }
 interface Widget { id: string; key: string; name: string; greeting: string; allowed_origins: string[]; status: "active" | "disabled"; created_at: string }
 
 const linesOf = (s: string) => s.split(/[\n,]/).map((l) => l.trim()).filter(Boolean);
@@ -19,7 +20,7 @@ export function WidgetSettings() {
   const wsId = current?.workspace_id ?? null;
   const qc = useQueryClient();
   const key = ["widget", wsId];
-  const q = useQuery({ queryKey: key, queryFn: () => api<{ configured: boolean; widget: Widget | null }>("/v1/channels/widget", { workspaceId: wsId }), enabled: !!wsId && current?.role === "admin" });
+  const q = useQuery({ queryKey: key, queryFn: () => api<{ configured: boolean; widget: Widget | null; install: Install | null }>("/v1/channels/widget", { workspaceId: wsId }), enabled: !!wsId && current?.role === "admin" });
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -140,12 +141,46 @@ const user_hash = crypto.createHmac("sha256", TICKZY_WIDGET_SECRET)
               )}
             </div>
           </section>
-          <section aria-labelledby="install-heading" className={`${card} flex flex-col gap-2 p-5`}>
-            <h3 id="install-heading" className="m-0 text-[15px] font-semibold">Install</h3>
-            <p className="m-0 text-[13px] text-muted">The embeddable widget script is not available yet (coming in M3). The visitor API behind it is live for this key.</p>
-          </section>
+          <InstallSection widget={w} install={q.data?.install ?? null} />
         </>
       )}
     </div>
+  );
+}
+
+/** The snippet customers paste into their product (T-308b). The loader is pinned with Subresource Integrity. */
+function InstallSection({ widget, install }: { widget: Widget; install: Install | null }) {
+  const [copied, setCopied] = useState<string | null>(null);
+  const snippet = install
+    ? `<script src="${install.loader_url}" data-tickzy-key="${widget.key}"\n  integrity="${install.integrity}" crossorigin="anonymous" async></script>`
+    : "";
+  const identify = `// After your user signs in (values from your server):
+window.Tickzy.identify({ user_id: "42", user_hash: "<hmac from your server>",
+  email: "dana@example.com", name: "Dana" });
+// When they sign out:
+window.Tickzy.reset();`;
+  async function copy(label: string, text: string) {
+    try { await navigator.clipboard.writeText(text); setCopied(label); } catch { setCopied(null); }
+  }
+  return (
+    <section aria-labelledby="install-heading" className={`${card} flex flex-col gap-3 p-5`}>
+      <h3 id="install-heading" className="m-0 text-[15px] font-semibold">Install</h3>
+      {!install && <p className="m-0 text-[13px] text-muted">The embeddable widget is not available on this server yet (no widget origin is configured).</p>}
+      {install && (
+        <>
+          {widget.allowed_origins.length === 0 && (
+            <p role="alert" className="m-0 text-[13px] font-semibold text-warn">Add at least one allowed website above: until then, browsers will not show the widget anywhere.</p>
+          )}
+          {widget.status === "disabled" && <p className="m-0 text-[13px] font-semibold text-warn">The widget is disabled: it shows "not available" until you enable it.</p>}
+          <p className="m-0 text-[13px] text-muted">1. Add this before <code>&lt;/body&gt;</code> on every page of your product where people should be able to chat:</p>
+          <pre tabIndex={0} aria-label="Install snippet" className="m-0 overflow-x-auto rounded-md bg-surface-2 p-3 text-[12px]">{snippet}</pre>
+          <button type="button" className={`${smallButton} self-start`} onClick={() => void copy("snippet", snippet)}>Copy snippet</button>
+          <p className="m-0 text-[13px] text-muted">2. Identify signed-in users so they keep their history and are matched to your contacts (the hash comes from your server, see Identity verification):</p>
+          <pre tabIndex={0} aria-label="Identify example" className="m-0 overflow-x-auto rounded-md bg-surface-2 p-3 text-[12px]">{identify}</pre>
+          <button type="button" className={`${smallButton} self-start`} onClick={() => void copy("identify", identify)}>Copy example</button>
+          <div aria-live="polite" className="empty:hidden">{copied && <span role="status" className="text-[13px] text-success">Copied.</span>}</div>
+        </>
+      )}
+    </section>
   );
 }
