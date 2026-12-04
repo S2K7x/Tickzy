@@ -34,6 +34,7 @@ import { createVault, localKeyWrapper, parseKeyring } from "./lib/vault.ts";
 import { createSlackApi, type SlackApi } from "./lib/slack-api.ts";
 import { createSlackService } from "./modules/slack/service.ts";
 import { slackRoutes } from "./modules/slack/routes.ts";
+import { widgetRoutes } from "./modules/widget/routes.ts";
 import { fileRoutes, registerFilesHostGuard } from "./modules/attachments/routes.ts";
 import { viewRoutes } from "./modules/views/routes.ts";
 import { realtimeGateway } from "./modules/realtime/gateway.ts";
@@ -144,6 +145,8 @@ export async function buildApp({ config, database, email, rateLimitStore = new M
     : config.SLACK_CLIENT_ID && config.SLACK_CLIENT_SECRET ? createSlackApi({ clientId: config.SLACK_CLIENT_ID, clientSecret: config.SLACK_CLIENT_SECRET, baseUrl: config.SLACK_API_URL }) : null;
   const slackService = createSlackService({ db: database.db, api: slack, vault, clientId: config.SLACK_CLIENT_ID, redirectUri: `${publicOrigin}/v1/channels/slack/oauth/callback`, ...(now ? { now } : {}) });
   await app.register(slackRoutes(database.db, slackService, { cookieSecure: config.COOKIE_SECURE, publicOrigin }));
+  // Chat widget (T-308a, ADR-043): admin settings + the public visitor API.
+  await app.register(widgetRoutes(database.db, vault, { store: rateLimitStore, ...(now ? { now } : {}) }));
   await app.register(searchRoutes(database.db));
   await app.register(taxonomyRoutes(database.db));
   await app.register(viewRoutes(database.db));

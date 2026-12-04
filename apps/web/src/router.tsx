@@ -17,6 +17,7 @@ import { Members } from "./pages/settings/Members.tsx";
 import { ApiTokens } from "./pages/settings/ApiTokens.tsx";
 import { EmailSettings } from "./pages/settings/EmailSettings.tsx";
 import { SlackSettings } from "./pages/settings/SlackSettings.tsx";
+import { WidgetSettings } from "./pages/settings/WidgetSettings.tsx";
 import { useCurrentWorkspace, useSession, useSignOut } from "./lib/session.ts";
 import { useTheme } from "./theme.ts";
 
@@ -107,6 +108,7 @@ const routeTree = rootRoute.addChildren([
     createRoute({ getParentRoute: () => settingsRoute, path: "api-tokens", component: ApiTokens }),
     createRoute({ getParentRoute: () => settingsRoute, path: "email", component: EmailSettings }),
     createRoute({ getParentRoute: () => settingsRoute, path: "slack", component: SlackSettings }),
+    createRoute({ getParentRoute: () => settingsRoute, path: "widget", component: WidgetSettings }),
   ]),
   createRoute({
     getParentRoute: () => rootRoute,

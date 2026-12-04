@@ -4,11 +4,11 @@ const SECTIONS = [
   { to: "/settings/members", label: "Members & roles" },
   { to: "/settings/slack", label: "Slack" },
   { to: "/settings/email", label: "Email" },
+  { to: "/settings/widget", label: "Chat widget" },
   { to: "/settings/api-tokens", label: "API tokens" },
 ] as const;
 
 const LATER = [
-  { label: "Chat widget", milestone: "M3" },
   { label: "Business hours & SLAs", milestone: "M4" },
   { label: "AI", milestone: "M5" },
 ];

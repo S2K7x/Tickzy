@@ -5,7 +5,7 @@ import { schema, type Tx } from "@tickzy/db";
 import type { InboundChannel, StoredInboundEvent } from "../ingest/channel.ts";
 import { recordInboundMessage } from "../messages/inbound.ts";
 import { applyMessageToIssue, recordEvent } from "../issues/domain.ts";
-import { normalizeIdentityKey } from "../customers/resolution.ts";
+import { addEmailIdentity, linkIdentityToEmailContact, normalizeIdentityKey } from "../customers/resolution.ts";
 import { SlackApiError, type SlackApi, type SlackUser } from "../../lib/slack-api.ts";
 import { connectionContext, type Vault } from "../../lib/vault.ts";
 import { MAX_SLACK_TEXT, mentionedUsers, slackToPlain } from "./text.ts";
@@ -225,12 +225,12 @@ async function ingestCustomer(tx: Tx, workspaceId: string, m: { endpoint: Endpoi
   } else if (endpoint.ingestionMode === "time") {
     conversationId = await timeGroup(tx, endpoint.id, slackKey, e.ts);
   }
-  if (author.email) await linkSlackToEmailContact(tx, workspaceId, slackKey, author.email);
+  if (author.email) await linkIdentityToEmailContact(tx, workspaceId, "slack", slackKey, author.email);
   await recordInboundMessage(tx, workspaceId, {
     channel: "slack", threadKey, conversationId, endpointId: endpoint.id, externalId: `${e.channel}:${e.ts}`, sender: { kind: "slack", key: slackKey, name: author.name },
     body: prepared.body, endpointDefaultAccountId: endpoint.defaultAccountId, meta: prepared.meta(author),
   });
-  if (author.email) await addEmailIdentity(tx, workspaceId, slackKey, author.email);
+  if (author.email) await addEmailIdentity(tx, workspaceId, "slack", slackKey, author.email);
   return "processed" as const;
 }
 
@@ -285,25 +285,6 @@ async function deleteMessage(tx: Tx, workspaceId: string, channel: string, delet
   return "processed" as const;
 }
 
-/** A Slack user whose verified email already belongs to a contact becomes that contact (one person, two channels). */
-async function linkSlackToEmailContact(tx: Tx, workspaceId: string, slackKey: string, email: string) {
-  const [has] = await tx.select({ id: schema.contactIdentities.id }).from(schema.contactIdentities)
-    .where(and(eq(schema.contactIdentities.kind, "slack"), eq(schema.contactIdentities.externalKey, slackKey)));
-  if (has) return;
-  const [byEmail] = await tx.select({ contactId: schema.contactIdentities.contactId }).from(schema.contactIdentities)
-    .where(and(eq(schema.contactIdentities.kind, "email"), eq(schema.contactIdentities.externalKey, email)));
-  if (!byEmail) return;
-  await tx.insert(schema.contactIdentities).values({ id: newId("contactIdentity"), workspaceId, contactId: byEmail.contactId, kind: "slack", externalKey: slackKey }).onConflictDoNothing();
-}
-
-/** Remember the Slack contact's verified email (lets email and Slack meet later), if no one else holds it. */
-async function addEmailIdentity(tx: Tx, workspaceId: string, slackKey: string, email: string) {
-  const [s] = await tx.select({ contactId: schema.contactIdentities.contactId }).from(schema.contactIdentities)
-    .where(and(eq(schema.contactIdentities.kind, "slack"), eq(schema.contactIdentities.externalKey, slackKey)));
-  if (!s) return;
-  await tx.insert(schema.contactIdentities).values({ id: newId("contactIdentity"), workspaceId, contactId: s.contactId, kind: "email", externalKey: email }).onConflictDoNothing();
-}
-
 /** A teammate's reply in an issue's triage thread: an internal note on the issue (never delivered — ADR-026/041). */
 async function recordTriageNote(tx: Tx, workspaceId: string, m: { endpointId: string; threadTs: string; externalId: string; body: string; author: SlackUser; meta: Record<string, unknown> }) {
   const [thread] = await tx.select().from(schema.issueSlackThreads)
@@ -330,4 +311,3 @@ async function recordTriageNote(tx: Tx, workspaceId: string, m: { endpointId: st
   await tx.insert(schema.outbox).values({ workspaceId, type: "message.created", payload: { message_id: id, issue_id: thread.issueId, visibility: "internal", deliver: false, notify: false } });
   return "processed" as const;
 }
-

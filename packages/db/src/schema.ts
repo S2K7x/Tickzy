@@ -380,6 +380,18 @@ export const issueSlackThreads = pgTable("issue_slack_threads", {
   postedAt: ts("posted_at"),
 }, (t) => [primaryKey({ columns: [t.workspaceId, t.issueId] })]);
 
+/** Chat widget visitors (0021, ADR-043): token stored as a hash; external_user_id only when host-signed. */
+export const widgetVisitors = pgTable("widget_visitors", {
+  id: text("id").primaryKey(),
+  workspaceId: text("workspace_id").notNull(),
+  endpointId: text("endpoint_id").notNull(),
+  tokenHash: text("token_hash").notNull(),
+  externalUserId: text("external_user_id"),
+  contactId: text("contact_id"),
+  createdAt: ts("created_at").notNull().defaultNow(),
+  lastSeenAt: ts("last_seen_at").notNull().defaultNow(),
+});
+
 export const inboundEvents = pgTable("inbound_events", {
   id: text("id").primaryKey(),
   workspaceId: text("workspace_id").notNull(),

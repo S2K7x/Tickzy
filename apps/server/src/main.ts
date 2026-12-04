@@ -17,6 +17,7 @@ import { createVault, localKeyWrapper, parseKeyring } from "./lib/vault.ts";
 import { createSlackApi } from "./lib/slack-api.ts";
 import { slackEventsChannel } from "./modules/slack/events-channel.ts";
 import { slackDeliveryAdapter } from "./modules/slack/delivery-adapter.ts";
+import { widgetDeliveryAdapter } from "./modules/widget/delivery.ts";
 
 // Process roles (architecture §3): `api` (REST + WebSocket), `ingest` (provider webhooks), `worker` (jobs), or `all`
 // (solo-stage default: one process runs everything).
@@ -41,7 +42,7 @@ const slackApi = config.SLACK_CLIENT_ID && config.SLACK_CLIENT_SECRET ? createSl
 // Email replies need both directions: Postmark to send, the inbound domain for the Reply-To reply token.
 const channels = createDeliveryRegistry((postmark && config.EMAIL_FROM_ADDRESS && config.INBOUND_EMAIL_DOMAIN
   ? [emailDeliveryAdapter({ db: database.db, client: postmark, fromAddress: config.EMAIL_FROM_ADDRESS, inboundDomain: config.INBOUND_EMAIL_DOMAIN })]
-  : []).concat(slackApi && vault ? [slackDeliveryAdapter({ db: database.db, api: slackApi, vault })] : []));
+  : []).concat(slackApi && vault ? [slackDeliveryAdapter({ db: database.db, api: slackApi, vault })] : [], [widgetDeliveryAdapter()]));
 // Attachment storage and virus scanning (ADR-036); config guarantees production has both or neither.
 const fileStore: ObjectStore | null = config.ATTACHMENT_STORAGE === "s3"
   ? createS3Store({ endpoint: config.S3_ENDPOINT!, bucket: config.S3_BUCKET!, accessKeyId: config.S3_ACCESS_KEY_ID!, secretAccessKey: config.S3_SECRET_ACCESS_KEY!, region: config.S3_REGION })

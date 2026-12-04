@@ -43,6 +43,7 @@ describe("migrations", () => {
       "teams",
       "user_identities",
       "users",
+      "widget_visitors",
       "workspace_counters",
       "workspaces",
     ]);

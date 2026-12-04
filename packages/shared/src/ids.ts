@@ -29,6 +29,7 @@ export const ID_PREFIXES = {
   channelEndpoint: "che",
   inboundEvent: "ine",
   sendingDomain: "sdm",
+  widgetVisitor: "wv",
   request: "req",
 } as const;
 

@@ -86,3 +86,27 @@ export async function mapContactsToDomains(tx: Tx, accountId: string, domains: s
                   AND split_part(i.external_key, '@', 2) IN (${sql.join(domains.map((d) => sql`${d}`), sql`, `)}))`);
   return res.rowCount ?? 0;
 }
+
+/**
+ * A channel identity whose email the channel itself verified (Slack profile email, a widget host's signed user)
+ * joins the contact that already holds that email: one person, several channels (ADR-039/043). Never for
+ * unverified emails (TM-6/TM-11).
+ */
+export async function linkIdentityToEmailContact(tx: Tx, workspaceId: string, kind: IdentityKind, key: string, verifiedEmail: string): Promise<void> {
+  const [has] = await tx.select({ id: schema.contactIdentities.id }).from(schema.contactIdentities)
+    .where(and(eq(schema.contactIdentities.kind, kind), eq(schema.contactIdentities.externalKey, key)));
+  if (has) return;
+  const [byEmail] = await tx.select({ contactId: schema.contactIdentities.contactId }).from(schema.contactIdentities)
+    .where(and(eq(schema.contactIdentities.kind, "email"), eq(schema.contactIdentities.externalKey, verifiedEmail.toLowerCase())));
+  if (!byEmail) return;
+  await tx.insert(schema.contactIdentities).values({ id: newId("contactIdentity"), workspaceId, contactId: byEmail.contactId, kind, externalKey: key }).onConflictDoNothing();
+}
+
+/** Remember a verified email on the identity's contact (lets channels meet later), if no other contact holds it. */
+export async function addEmailIdentity(tx: Tx, workspaceId: string, kind: IdentityKind, key: string, verifiedEmail: string): Promise<void> {
+  const [s] = await tx.select({ contactId: schema.contactIdentities.contactId }).from(schema.contactIdentities)
+    .where(and(eq(schema.contactIdentities.kind, kind), eq(schema.contactIdentities.externalKey, key)));
+  if (!s) return;
+  await tx.insert(schema.contactIdentities).values({ id: newId("contactIdentity"), workspaceId, contactId: s.contactId, kind: "email", externalKey: verifiedEmail.toLowerCase() }).onConflictDoNothing();
+}
+
