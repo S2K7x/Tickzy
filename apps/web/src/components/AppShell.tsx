@@ -235,7 +235,7 @@ function TopBar({ theme, onToggleTheme, user, workspaceName, workspaces, current
   );
 }
 
-const PAGE_TITLES: [string, string][] = [["/search", "Search"], ["/inbox", "Inbox"], ["/mine", "My issues"], ["/settings", "Settings"], ["/more", "More"], ...NAV.map((n) => [n.to, n.label] as [string, string])];
+const PAGE_TITLES: [string, string][] = [["/search", "Search"], ["/inbox", "Inbox"], ["/mine", "My issues"], ["/settings", "Settings"], ["/more", "More"], ["/setup", "Setup"], ...NAV.map((n) => [n.to, n.label] as [string, string])];
 
 export function AppShell({ theme, onToggleTheme, children, workspaceId, workspaces = [], onSelectWorkspace = () => undefined, fullBleed, ...shellUser }: {
   theme: Theme; onToggleTheme: () => void; children?: ReactNode; workspaceId: string | null;

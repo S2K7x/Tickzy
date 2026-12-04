@@ -5,7 +5,7 @@ import { AppError } from "@tickzy/shared";
 import type { Db } from "@tickzy/db";
 import { requireMember, WorkspaceHeader } from "../../http/auth.ts";
 import { SlackApiError } from "../../lib/slack-api.ts";
-import { ENDPOINT_TYPES, INGESTION_MODES, PENDING_INSTALL_TTL_MS, type PendingInstall, type createSlackService } from "./service.ts";
+import { ENDPOINT_TYPES, INGESTION_MODES, INSTALL_RETURN, PENDING_INSTALL_TTL_MS, type PendingInstall, type createSlackService } from "./service.ts";
 
 const Channel = z.object({
   slack_channel_id: z.string(), name: z.string(), is_private: z.boolean(), is_member: z.boolean(), is_ext_shared: z.boolean(),
@@ -23,6 +23,7 @@ function readPending(raw: string | undefined): PendingInstall | null {
   if (!raw || raw.length > 1000) return null;
   try {
     const p = JSON.parse(Buffer.from(raw, "base64url").toString("utf8")) as PendingInstall;
+    if (p.returnTo !== undefined && !INSTALL_RETURN.includes(p.returnTo)) return null;
     return typeof p.state === "string" && typeof p.workspaceId === "string" && typeof p.userId === "string" && typeof p.createdAt === "number" ? p : null;
   } catch {
     return null;
@@ -34,9 +35,10 @@ export function slackRoutes(db: Db, service: ReturnType<typeof createSlackServic
   // `__Host-` (Secure, Path=/, no Domain): no subdomain can plant a pending install (install CSRF).
   const COOKIE = opts.cookieSecure ? "__Host-tz_slack" : "tz_slack";
   const cookieOptions = { httpOnly: true, secure: opts.cookieSecure, sameSite: "lax" as const, path: "/" };
-  const back = (reply: FastifyReply, query: string) => {
+  const back = (reply: FastifyReply, query: string, pending: PendingInstall | null) => {
     void reply.clearCookie(COOKIE, { path: "/" });
-    return reply.redirect(`${opts.publicOrigin}/settings/slack?${query}`, 302);
+    const page = pending?.returnTo === "setup" ? "/setup?step=slack&" : "/settings/slack?";
+    return reply.redirect(`${opts.publicOrigin}${page}${query}`, 302);
   };
   return async function routes(app: FastifyInstance): Promise<void> {
     const r = app.withTypeProvider<ZodTypeProvider>();
@@ -47,9 +49,10 @@ export function slackRoutes(db: Db, service: ReturnType<typeof createSlackServic
 
     r.post("/v1/channels/slack/install", {
       schema: { tags: ["channels"], summary: "Start connecting Slack: returns the Slack URL to open (sets a short-lived install cookie)", headers: WorkspaceHeader,
+        body: z.object({ return_to: z.enum(INSTALL_RETURN).optional() }).strict().nullish(),
         response: { 200: z.object({ url: z.string() }) } },
     }, async (req, reply) => {
-      const { url, pending } = service.startInstall(await requireMember(db, req, "channels:manage"));
+      const { url, pending } = service.startInstall(await requireMember(db, req, "channels:manage"), req.body?.return_to);
       void reply.setCookie(COOKIE, Buffer.from(JSON.stringify(pending)).toString("base64url"), { ...cookieOptions, maxAge: PENDING_INSTALL_TTL_MS / 1000 });
       return { url };
     });
@@ -61,23 +64,23 @@ export function slackRoutes(db: Db, service: ReturnType<typeof createSlackServic
         querystring: z.object({ code: z.string().max(500).optional(), state: z.string().max(200).optional(), error: z.string().max(100).optional() }) },
     }, async (req, reply) => {
       const pending = readPending(req.cookies[COOKIE]);
-      if (req.query.error) return back(reply, `error=${encodeURIComponent(req.query.error === "access_denied" ? "cancelled" : "slack_error")}`);
+      if (req.query.error) return back(reply, `error=${encodeURIComponent(req.query.error === "access_denied" ? "cancelled" : "slack_error")}`, pending);
       let checked: PendingInstall;
       try {
         checked = service.checkCallback(pending, req.query.state, req.principal?.type === "user" ? req.principal.userId : undefined);
       } catch (err) {
-        return back(reply, `error=${(err as Error).message === "expired" ? "expired" : "invalid_state"}`);
+        return back(reply, `error=${(err as Error).message === "expired" ? "expired" : "invalid_state"}`, pending);
       }
-      if (!req.query.code) return back(reply, "error=slack_error");
+      if (!req.query.code) return back(reply, "error=slack_error", pending);
       try {
         req.headers["tickzy-workspace"] = checked.workspaceId;
         const ctx = await requireMember(db, req, "channels:manage");
         await service.completeInstall(ctx, req.query.code);
-        return back(reply, "connected=1");
+        return back(reply, "connected=1", checked);
       } catch (err) {
-        if (err instanceof AppError && err.code === "conflict") return back(reply, `error=${err.message.includes("another Tickzy") ? "taken" : "other_team"}`);
-        if (err instanceof AppError) return back(reply, "error=forbidden");
-        if (err instanceof SlackApiError) return back(reply, `error=${err.error === "enterprise_install_not_supported" ? "enterprise" : "slack_error"}`);
+        if (err instanceof AppError && err.code === "conflict") return back(reply, `error=${err.message.includes("another Tickzy") ? "taken" : "other_team"}`, checked);
+        if (err instanceof AppError) return back(reply, "error=forbidden", checked);
+        if (err instanceof SlackApiError) return back(reply, `error=${err.error === "enterprise_install_not_supported" ? "enterprise" : "slack_error"}`, checked);
         throw err;
       }
     });

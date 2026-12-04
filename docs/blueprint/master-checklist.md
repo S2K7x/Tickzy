@@ -4,7 +4,7 @@ Every strategy commitment must map to at least one requirement and task. ⬜ not
 
 | Strategy item (`product-strategy.md`) | Requirements | Tasks | Status |
 |---|---|---|---|
-| Module 1 Workspace & identity | FR-1.1–1.7 | T-002–T-008 ✅, T-101 ✅, T-101b ✅, T-102 ✅, T-103 ✅, T-104 ✅, T-105 ✅, T-106 ✅ | ✅ (M1 complete; real Google/Microsoft apps to verify at deploy) |
+| Module 1 Workspace & identity | FR-1.1–1.7 | T-002–T-008 ✅, T-101 ✅, T-101b ✅, T-102 ✅, T-103 ✅, T-104 ✅, T-105 ✅, T-106 ✅, T-309 ✅ (onboarding S11 steps 2–4) | ✅ (M1 complete; real Google/Microsoft apps to verify at deploy) |
 | Tenant isolation (ADR-005) | FR-1.5, SEC-3 | T-003 ✅, T-004 ✅, T-201 ✅ (composite FKs, ADR-025) | 🟡 (extended with every new table) |
 | Module 2 Channels: Slack (modes, reply as user, internal threads) | FR-2.1–2.5 | T-301 ✅ (shared ingestion core, ADR-032), T-304a ✅ (install + token vault, ADR-038), T-304b ✅ (channels), T-305a ✅ (events → issues, ADR-039), T-306a ✅ (replies as bot, ADR-040), T-307 ✅ (triage threads, ADR-041), T-305b-1 ✅ (ingestion modes, ADR-042), T-305b-2, T-306b, T-310 | 🟡 |
 | Module 2 Channels: email first-class | FR-2.7 | T-301 ✅ (ingestion core), T-302a ✅ (inbound text, threading, automated mail, verification), T-302b-1 ✅ (formatted bodies), T-302b-2a ✅ (attachment import + scanning), T-302b-2b ✅ (downloads, inline images), T-302c (opt-in remote images), T-303a ✅ (outbound replies, bounces), T-303b-1 ✅ (custom sending domains, Settings › Email), T-303b-2 (undelivered → Waiting on us, suppressions) | 🟡 |

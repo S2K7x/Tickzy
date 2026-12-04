@@ -37,7 +37,7 @@ export function Onboarding() {
       const ws = await api<Workspace>("/v1/workspaces", { method: "POST", body: { name: name.trim(), slug: effSlug, issue_prefix: effPrefix } });
       rememberWorkspace(ws.id);
       await qc.invalidateQueries({ queryKey: SESSION_KEY });
-      await navigate({ to: "/" });
+      await navigate({ to: "/setup" }); // S11 steps 2–4
     } catch (err) {
       if (err instanceof ApiError && err.code === "conflict") setErrors({ slug: "This URL is already taken." });
       else if (err instanceof ApiError && err.details.length) {

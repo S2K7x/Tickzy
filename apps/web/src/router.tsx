@@ -7,6 +7,8 @@ import { AccountProfile } from "./pages/AccountProfile.tsx";
 import { SignIn } from "./pages/SignIn.tsx";
 import { VerifyLink } from "./pages/VerifyLink.tsx";
 import { Onboarding } from "./pages/Onboarding.tsx";
+import { Setup } from "./pages/Setup.tsx";
+import { SETUP_STEPS, type SetupStep } from "./lib/setup.ts";
 import { Invite } from "./pages/Invite.tsx";
 import { More } from "./pages/More.tsx";
 import { Inbox, type InboxSearch } from "./pages/Inbox.tsx";
@@ -124,6 +126,8 @@ const routeTree = rootRoute.addChildren([
     validateSearch: (s: Record<string, unknown>): { q?: string } => (typeof s.q === "string" && s.q.trim() ? { q: s.q.slice(0, 500) } : {}) }),
   page("/auth/verify", VerifyLink),
   page("/onboarding", Onboarding),
+  createRoute({ getParentRoute: () => rootRoute, path: "/setup", component: Setup,
+    validateSearch: (s: Record<string, unknown>): { step?: SetupStep } => (SETUP_STEPS.includes(s.step as SetupStep) ? { step: s.step as SetupStep } : {}) }),
   page("/more", More),
 ]);
 

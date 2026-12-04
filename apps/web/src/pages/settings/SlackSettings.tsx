@@ -22,8 +22,11 @@ const OUTCOME: Record<string, string> = {
   slack_error: "Slack did not complete the connection. Please try again.",
 };
 
-/** Settings › Slack (FR-2.1, T-304a; ux-spec S10 "Channels/Slack"). Admins only. Channel selection arrives with T-304b. */
-export function SlackSettings() {
+/**
+ * Settings › Slack (FR-2.1, T-304a/T-304b; ux-spec S10 "Channels/Slack"). Admins only.
+ * Also onboarding step 2 (S11, T-309): `returnTo="setup"` brings Slack's redirect back to /setup.
+ */
+export function SlackSettings({ returnTo }: { returnTo?: "setup" } = {}) {
   const session = useSession();
   const { current } = useCurrentWorkspace(session.data);
   const wsId = current?.workspace_id ?? null;
@@ -31,8 +34,14 @@ export function SlackSettings() {
   const params = new URLSearchParams(window.location.search);
   const outcomeKey = params.get("connected") ? "connected" : params.get("error");
   const [outcome] = useState(outcomeKey ? OUTCOME[outcomeKey] ?? OUTCOME.slack_error : null);
-  // Shown once: drop ?connected/?error from the address so a reload does not repeat it.
-  useEffect(() => { if (outcomeKey) window.history.replaceState(window.history.state, "", window.location.pathname); }, [outcomeKey]);
+  // Shown once: drop ?connected/?error from the address so a reload does not repeat it (other parameters stay).
+  useEffect(() => {
+    if (!outcomeKey) return;
+    const rest = new URLSearchParams(window.location.search);
+    rest.delete("connected");
+    rest.delete("error");
+    window.history.replaceState(window.history.state, "", `${window.location.pathname}${rest.size ? `?${rest}` : ""}`);
+  }, [outcomeKey]);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [confirm, setConfirm] = useState(false);
@@ -55,7 +64,7 @@ export function SlackSettings() {
     setError(null);
     setBusy(true);
     try {
-      const { url } = await api<{ url: string }>("/v1/channels/slack/install", { method: "POST", workspaceId: wsId });
+      const { url } = await api<{ url: string }>("/v1/channels/slack/install", { method: "POST", workspaceId: wsId, ...(returnTo ? { body: { return_to: returnTo } } : {}) });
       window.location.assign(url);
     } catch (err) {
       setError(errorMessage(err));

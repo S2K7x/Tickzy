@@ -143,7 +143,7 @@ describe("onboarding (UX S11, FR-1.1)", () => {
     expect(prefixFrom("")).toBe("");
   });
 
-  it("creates the workspace and enters the app", async () => {
+  it("creates the workspace and continues with setup (S11 step 2)", async () => {
     let created = false;
     const calls = mockApi({
       "GET /v1/auth/session": () => ({ status: 200, body: created ? SIGNED_IN : { ...SIGNED_IN, workspaces: [] } }),
@@ -152,9 +152,9 @@ describe("onboarding (UX S11, FR-1.1)", () => {
     const { router } = await renderAt("/onboarding");
     await userEvent.type(await screen.findByLabelText("Company or team name"), "Acme Cloud");
     await userEvent.click(screen.getByRole("button", { name: "Create workspace" }));
-    await waitFor(() => expect(router.state.location.pathname).toBe("/"));
+    await waitFor(() => expect(router.state.location.pathname).toBe("/setup"));
     expect(calls.find((c) => c.method === "POST")?.body).toEqual({ name: "Acme Cloud", slug: "acme-cloud", issue_prefix: "AC" });
-    expect(await screen.findByRole("heading", { name: "Overview" })).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "Set up Acme Cloud" })).toBeTruthy();
   });
 
   it("shows a taken URL next to the field", async () => {

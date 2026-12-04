@@ -37,7 +37,7 @@ function createRun(logPath) {
     await page.getByRole("heading", { name: "Check your email" }).waitFor();
     await page.goto(await waitForLink(email, "auth/verify", mark));
   }
-  /** Signs up a new user and creates a workspace; leaves the page on Overview. */
+  /** Signs up a new user and creates a workspace (which lands on /setup); leaves the page on Overview. */
   async function signUpWithWorkspace(page, email, name, slug) {
     await page.goto(`${BASE}/sign-in`);
     await signIn(page, email);
@@ -45,6 +45,9 @@ function createRun(logPath) {
     await page.getByLabel("Company or team name").fill(name);
     await page.getByLabel("Workspace URL").fill(slug);
     await page.getByRole("button", { name: "Create workspace" }).click();
+    // A new workspace continues with setup (S11, T-309); these checks start from the Overview.
+    await page.getByRole("heading", { name: `Set up ${name}` }).waitFor({ timeout: 10000 });
+    await page.goto(`${BASE}/`);
     await page.getByRole("heading", { name: "Overview" }).waitFor({ timeout: 10000 });
   }
   const finish = () => { console.log(failures ? `\n${failures} FAILED` : "\nALL PASSED"); process.exit(failures ? 1 : 0); };

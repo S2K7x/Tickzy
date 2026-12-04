@@ -28,7 +28,10 @@ export interface ChannelConfig {
 }
 const MAX_PAGES = 20; // 20 × 200 channels; Tier-2 method
 
-export interface PendingInstall { state: string; workspaceId: string; userId: string; createdAt: number }
+/** Where the browser goes after Slack's redirect: a fixed page, never a URL (no open redirect). */
+export const INSTALL_RETURN = ["settings", "setup"] as const;
+export type InstallReturn = (typeof INSTALL_RETURN)[number];
+export interface PendingInstall { state: string; workspaceId: string; userId: string; createdAt: number; returnTo?: InstallReturn }
 export const PENDING_INSTALL_TTL_MS = 10 * 60 * 1000;
 
 export interface SlackConnectionDto {
@@ -98,10 +101,10 @@ export function createSlackService(deps: SlackDeps) {
     }),
 
     /** Step 1: the Slack authorize URL plus the pending-install record the route stores in a cookie. */
-    startInstall(ctx: MemberContext): { url: string; pending: PendingInstall } {
+    startInstall(ctx: MemberContext, returnTo: InstallReturn = "settings"): { url: string; pending: PendingInstall } {
       ready();
       if (!ctx.userId) throw new AppError("forbidden", "Connecting Slack needs a signed-in admin (not an API token).");
-      const pending: PendingInstall = { state: randomBytes(32).toString("base64url"), workspaceId: ctx.workspaceId, userId: ctx.userId, createdAt: now() };
+      const pending: PendingInstall = { state: randomBytes(32).toString("base64url"), workspaceId: ctx.workspaceId, userId: ctx.userId, createdAt: now(), returnTo };
       const url = new URL("https://slack.com/oauth/v2/authorize");
       url.search = new URLSearchParams({ client_id: deps.clientId!, scope: SLACK_BOT_SCOPES.join(","), user_scope: "", redirect_uri: deps.redirectUri, state: pending.state }).toString();
       return { url: url.href, pending };

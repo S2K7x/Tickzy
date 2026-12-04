@@ -116,6 +116,18 @@ describe("Slack install (T-304a)", () => {
     expect(calls.length).toBe(before);
   });
 
+  it("onboarding can ask to come back to /setup; only fixed pages are accepted, never a URL (T-309)", async () => {
+    const res = await app.inject({ method: "POST", url: "/v1/channels/slack/install", headers: auth(alice, ws), payload: { return_to: "setup" } });
+    const cookie = res.cookies.find((c) => c.name === "__Host-tz_slack")!.value;
+    const back = await callback("error=access_denied", cookie);
+    expect(back.statusCode).toBe(302);
+    expect(String(back.headers.location)).toBe(`${testConfig.APP_ORIGIN}/setup?step=slack&error=cancelled`);
+    expect((await app.inject({ method: "POST", url: "/v1/channels/slack/install", headers: auth(alice, ws), payload: { return_to: "https://evil.example" } })).statusCode).toBe(422);
+    // A cookie edited to point elsewhere is not trusted at all.
+    const forged = Buffer.from(JSON.stringify({ ...JSON.parse(Buffer.from(cookie, "base64url").toString()), returnTo: "//evil.example" })).toString("base64url");
+    expect(String((await callback("error=access_denied", forged)).headers.location)).toBe(`${testConfig.APP_ORIGIN}/settings/slack?error=cancelled`);
+  });
+
   it("an admin demoted between start and callback cannot complete it", async () => {
     const { url, cookie } = await start();
     await t.owner.query("UPDATE memberships SET role = 'agent' WHERE workspace_id = $1 AND user_id = $2", [ws, alice]);

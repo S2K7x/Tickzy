@@ -5,6 +5,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { api, errorMessage } from "../lib/api.ts";
 import { useCurrentWorkspace, useSession } from "../lib/session.ts";
 import { useMembers } from "../lib/members.ts";
+import { useSetupStatus, type SetupStep } from "../lib/setup.ts";
 import {
   formatDuration, PRIORITY_LABEL, relativeTime, useIssueList, useIssueStats, viewCount, VIEWS, type Issue, type IssueStats, type ViewId,
 } from "../lib/issues.ts";
@@ -14,31 +15,40 @@ import { CheckCircleIcon, ClockIcon, FileIcon, FilterIcon, HourglassIcon, Search
 import { btn, card, segmented } from "../components/ui.ts";
 import { useShell } from "../components/AppShell.tsx";
 
-/** Setup checklist for a workspace with no issues yet (ux-spec S1 empty state / S11). */
-const STEPS: { title: string; detail: string; milestone: string; to?: "/settings/members" }[] = [
-  { title: "Connect Slack", detail: "Pick your customer channels and a triage channel.", milestone: "M3" },
-  { title: "Connect email", detail: "Forward your support address to Tickzy.", milestone: "M3" },
-  { title: "Invite your team", detail: "Agents are paid seats; collaborators are free.", milestone: "M1", to: "/settings/members" },
+/** Setup checklist for a workspace with no issues yet (ux-spec S1 empty state / S11, T-309). States come from the API. */
+const STEPS: { title: string; detail: string; step?: SetupStep; milestone?: string }[] = [
+  { title: "Connect Slack", detail: "Pick your customer channels and a triage channel.", step: "slack" },
+  { title: "Connect email", detail: "Forward your support address to Tickzy.", step: "email" },
+  { title: "Invite your team", detail: "Agents are paid seats; collaborators are free.", step: "team" },
   { title: "Set business hours and SLAs", detail: "Start from a template and preview it on recent issues.", milestone: "M4" },
 ];
 
-function SetupChecklist() {
+function SetupChecklist({ wsId, isAdmin }: { wsId: string | null; isAdmin: boolean }) {
+  const status = useSetupStatus(wsId, isAdmin);
   return (
     <section aria-labelledby="setup-title" className={`${card} p-5`}>
       <h2 id="setup-title" className="m-0 text-[18px] font-medium">Set up your workspace</h2>
       <p className="m-0 mt-0.5 text-[13px] text-muted">Numbers appear above as soon as issues start flowing.</p>
       <ol className="m-0 mt-4 grid list-none grid-cols-1 gap-3 p-0 md:grid-cols-2 xl:grid-cols-4">
-        {STEPS.map((s, i) => (
-          <li key={s.title} className="flex gap-3 rounded-xl border border-line p-4">
-            <span className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-surface-2 text-[13px] font-semibold">{i + 1}</span>
-            <div className="flex flex-col gap-1">
-              <h3 className="m-0 text-[14px] font-semibold">{s.title}</h3>
-              <p className="m-0 text-[13px] text-muted">{s.detail}</p>
-              {s.to ? <Link to={s.to} className="text-[13px] font-semibold text-fg underline-offset-2 hover:underline">Invite people →</Link>
-                : <span className="text-[12px] text-muted">Available in {s.milestone}</span>}
-            </div>
-          </li>
-        ))}
+        {STEPS.map((s, i) => {
+          const st = s.step ? status[s.step] : null;
+          return (
+            <li key={s.title} className="flex gap-3 rounded-xl border border-line p-4">
+              <span aria-hidden="true" className={`inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[13px] font-semibold ${st?.done ? "border border-success text-success" : "bg-surface-2"}`}>{st?.done ? "✓" : i + 1}</span>
+              <div className="flex flex-col gap-1">
+                <h3 className="m-0 text-[14px] font-semibold">{s.title}</h3>
+                <p className="m-0 text-[13px] text-muted">{s.detail}</p>
+                {s.milestone && <span className="text-[12px] text-muted">Available in {s.milestone}</span>}
+                {s.step && st?.done && <span className="text-[13px] font-semibold text-success">Done</span>}
+                {s.step && st && !st.done && !st.available && <span className="text-[12px] text-muted">Not available on this server yet</span>}
+                {s.step && isAdmin && !st?.done && st?.available !== false && (
+                  <Link to="/setup" search={{ step: s.step }} className="text-[13px] font-semibold text-fg underline-offset-2 hover:underline">{s.title} →</Link>
+                )}
+                {s.step && !isAdmin && <span className="text-[12px] text-muted">An admin sets this up</span>}
+              </div>
+            </li>
+          );
+        })}
       </ol>
     </section>
   );
@@ -64,7 +74,7 @@ export function Overview() {
         </div>
       </div>
       <KpiStrip stats={stats.data} loading={stats.isPending} />
-      {stats.data && stats.data.counts.open + stats.data.counts.done === 0 && <SetupChecklist />}
+      {stats.data && stats.data.counts.open + stats.data.counts.done === 0 && <SetupChecklist wsId={ws} isAdmin={current?.role === "admin"} />}
       <IssuesTable ws={ws} stats={stats.data} />
     </div>
   );
