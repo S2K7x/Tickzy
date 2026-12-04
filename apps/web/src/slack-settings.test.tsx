@@ -66,11 +66,14 @@ describe("Settings › Slack", () => {
     expect(type.value).toBe("customer");
     expect((Array.from(type.options).find((o) => o.value === "internal") as HTMLOptionElement).disabled).toBe(true);
     fireEvent.change(screen.getByLabelText("Customer account of #acme-support"), { target: { value: "acc_1" } });
+    fireEvent.change(screen.getByLabelText("How messages in #acme-support become issues"), { target: { value: "emoji" } });
+    fireEvent.change(screen.getByLabelText("Emoji"), { target: { value: ":eyes:" } });
+    expect(screen.getByText(/becomes an issue when your team reacts with :eyes:/)).toBeTruthy();
     fireEvent.click(screen.getByRole("checkbox", { name: /support-team/ }));
     expect(screen.getByText("2 unsaved changes")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Save channels" }));
     await vi.waitFor(() => expect(calls.find((c) => c.method === "PATCH")?.body).toEqual({ channels: [
-      { slack_channel_id: "C0SHARED", enabled: true, endpoint_type: "customer", default_account_id: "acc_1" },
+      { slack_channel_id: "C0SHARED", enabled: true, endpoint_type: "customer", default_account_id: "acc_1", ingestion_mode: "emoji", emoji: "eyes", emoji_customers: false },
       { slack_channel_id: "G0TEAM", enabled: false, endpoint_type: "internal", default_account_id: null },
     ] }));
     expect(await screen.findByText("Channels saved.")).toBeTruthy();

@@ -127,16 +127,28 @@ export function SlackSettings() {
 type EndpointType = "customer" | "community" | "internal" | "triage";
 interface SlackChannel {
   slack_channel_id: string; name: string; is_private: boolean; is_member: boolean; is_ext_shared: boolean;
-  endpoint: { id: string; endpoint_type: EndpointType; default_account_id: string | null; status: "active" | "disabled" } | null;
+  endpoint: { id: string; endpoint_type: EndpointType; default_account_id: string | null; status: "active" | "disabled";
+    ingestion_mode?: Mode; emoji?: string; emoji_customers?: boolean } | null;
 }
-interface Draft { enabled: boolean; type: EndpointType; account: string | null }
+type Mode = "thread" | "time" | "emoji";
+interface Draft { enabled: boolean; type: EndpointType; account: string | null; mode: Mode; emoji: string; emojiCustomers: boolean }
+/** How messages become issues (ADR-042, FR-2.3). */
+const MODE_LABEL: Record<Mode, string> = {
+  thread: "One issue per Slack thread",
+  time: "Group messages by time (1–2 h)",
+  emoji: "Only on emoji reaction",
+};
 const TYPE_LABEL: Record<EndpointType, string> = { customer: "Customer", community: "Community", internal: "Internal", triage: "Triage" };
 
 const initial = (ch: SlackChannel): Draft => ({
   enabled: ch.endpoint?.status === "active",
   type: ch.endpoint?.endpoint_type ?? (ch.is_ext_shared ? "customer" : "internal"),
   account: ch.endpoint?.default_account_id ?? null,
+  mode: ch.endpoint?.ingestion_mode ?? "thread",
+  emoji: ch.endpoint?.emoji ?? "ticket",
+  emojiCustomers: ch.endpoint?.emoji_customers ?? false,
 });
+const forCustomers = (t: EndpointType) => t === "customer" || t === "community";
 
 /** Which channels Tickzy listens to, and what each is for (FR-2.1, T-304b). Changes are saved together. */
 function ChannelsSection({ wsId }: { wsId: string }) {
@@ -160,7 +172,8 @@ function ChannelsSection({ wsId }: { wsId: string }) {
     try {
       await api("/v1/channels/slack/channels", { method: "PATCH", workspaceId: wsId, body: { channels: changed.map((ch) => {
         const d = draftOf(ch);
-        return { slack_channel_id: ch.slack_channel_id, enabled: d.enabled, endpoint_type: d.type, default_account_id: d.type === "customer" ? d.account : null };
+        return { slack_channel_id: ch.slack_channel_id, enabled: d.enabled, endpoint_type: d.type, default_account_id: d.type === "customer" ? d.account : null,
+          ...(forCustomers(d.type) ? { ingestion_mode: d.mode, emoji: d.emoji.trim().replace(/^:|:$/g, "") || "ticket", emoji_customers: d.emojiCustomers } : {}) };
       }) } });
       setDrafts({});
       await qc.invalidateQueries({ queryKey: key });
@@ -226,6 +239,27 @@ function ChannelsSection({ wsId }: { wsId: string }) {
                         {accounts.data?.data.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
                       </select>
                     </>
+                  )}
+                  {forCustomers(d.type) && (
+                    <>
+                      <label htmlFor={`${id}-mode`} className="sr-only">How messages in #{ch.name} become issues</label>
+                      <select id={`${id}-mode`} title="Group by time: the same person within 2 h, or someone else within 1 h, until your team replies." className="h-9 max-w-[18rem] rounded-[10px] border border-line bg-surface px-2 text-[13px]" value={d.mode}
+                        onChange={(e) => set(ch, { mode: e.target.value as Mode })}>
+                        {(Object.keys(MODE_LABEL) as Mode[]).map((m) => <option key={m} value={m}>{MODE_LABEL[m]}</option>)}
+                      </select>
+                    </>
+                  )}
+                  {forCustomers(d.type) && d.mode === "emoji" && (
+                    <div className="flex basis-full flex-wrap items-center gap-2 text-[13px]">
+                      <label htmlFor={`${id}-emoji`}>Emoji</label>
+                      <input id={`${id}-emoji`} className="h-9 w-32 rounded-[10px] border border-line bg-surface px-2" value={d.emoji} maxLength={60}
+                        onChange={(e) => set(ch, { emoji: e.target.value })} aria-describedby={`${id}-emoji-help`} />
+                      <label className="flex items-center gap-1.5">
+                        <input type="checkbox" className="h-4 w-4 accent-[var(--accent)]" checked={d.emojiCustomers} onChange={(e) => set(ch, { emojiCustomers: e.target.checked })} />
+                        Customers can react too
+                      </label>
+                      <span id={`${id}-emoji-help`} className="basis-full text-muted">A message becomes an issue when your team reacts with :{d.emoji.replace(/^:|:$/g, "") || "ticket"}:. Replies in its thread join it.</span>
+                    </div>
                   )}
                 </div>
               )}

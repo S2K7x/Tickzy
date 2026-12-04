@@ -12,12 +12,20 @@ import { connectionContext, type Vault } from "../../lib/vault.ts";
  * vice versa (routing by team id). The bot token lives only in the vault; the API returns non-secret facts only.
  */
 export const ENDPOINT_TYPES = ["customer", "community", "internal", "triage"] as const;
+/** Ingestion modes offered (ADR-042); "ai" exists in the schema but is refused until M5. */
+export const INGESTION_MODES = ["thread", "time", "emoji"] as const;
+export type IngestionMode = (typeof INGESTION_MODES)[number];
+const EMOJI_RE = /^[a-z0-9_+'-]{1,60}$/;
 export type EndpointType = (typeof ENDPOINT_TYPES)[number];
 export interface SlackChannelDto {
   slack_channel_id: string; name: string; is_private: boolean; is_member: boolean; is_ext_shared: boolean;
-  endpoint: { id: string; endpoint_type: EndpointType; default_account_id: string | null; status: "active" | "disabled" } | null;
+  endpoint: { id: string; endpoint_type: EndpointType; default_account_id: string | null; status: "active" | "disabled";
+    ingestion_mode: IngestionMode; emoji: string; emoji_customers: boolean } | null;
 }
-export interface ChannelConfig { slack_channel_id: string; enabled: boolean; endpoint_type?: EndpointType | undefined; default_account_id?: string | null | undefined }
+export interface ChannelConfig {
+  slack_channel_id: string; enabled: boolean; endpoint_type?: EndpointType | undefined; default_account_id?: string | null | undefined;
+  ingestion_mode?: IngestionMode | undefined; emoji?: string | undefined; emoji_customers?: boolean | undefined;
+}
 const MAX_PAGES = 20; // 20 × 200 channels; Tier-2 method
 
 export interface PendingInstall { state: string; workspaceId: string; userId: string; createdAt: number }
@@ -146,7 +154,9 @@ export function createSlackService(deps: SlackDeps) {
       const data = channels.map((c): SlackChannelDto => {
         const e = byId.get(c.id);
         return { slack_channel_id: c.id, name: c.name, is_private: c.isPrivate, is_member: c.isMember, is_ext_shared: c.isExtShared,
-          endpoint: e ? { id: e.id, endpoint_type: e.endpointType, default_account_id: e.defaultAccountId, status: e.status } : null };
+          endpoint: e ? { id: e.id, endpoint_type: e.endpointType, default_account_id: e.defaultAccountId, status: e.status,
+            ingestion_mode: e.ingestionMode === "ai" ? "thread" : e.ingestionMode, emoji: (e.settings as { emoji?: string }).emoji ?? "ticket",
+            emoji_customers: (e.settings as { emoji_customers?: boolean }).emoji_customers === true } : null };
       }).sort((a, b) => Number(!!b.endpoint && b.endpoint.status === "active") - Number(!!a.endpoint && a.endpoint.status === "active") || a.name.localeCompare(b.name));
       return { data, truncated };
     },
@@ -165,6 +175,7 @@ export function createSlackService(deps: SlackDeps) {
         const c = known.get(it.slack_channel_id);
         if (!c) details.push({ path: `channels.${i}.slack_channel_id`, issue: "not found in Slack" });
         else if (it.enabled && c.isExtShared && (it.endpoint_type === "internal" || it.endpoint_type === "triage")) details.push({ path: `channels.${i}.endpoint_type`, issue: "shared channels cannot be internal" });
+        if (it.emoji !== undefined && !EMOJI_RE.test(it.emoji.replace(/^:|:$/g, ""))) details.push({ path: `channels.${i}.emoji`, issue: "an emoji name like ticket or eyes" });
       });
       if (details.length) throw new AppError("validation_failed", details.some((d) => d.issue.startsWith("shared")) ? "A channel shared with another organisation cannot be internal or triage." : "Unknown Slack channel", details);
       await withWorkspace(deps.db, ctx, async (tx) => {
@@ -181,14 +192,18 @@ export function createSlackService(deps: SlackDeps) {
           const e = byId.get(c.id);
           const type = it.endpoint_type ?? e?.endpointType ?? (c.isExtShared ? "customer" : "internal");
           const account = it.default_account_id !== undefined ? it.default_account_id : e?.defaultAccountId ?? null;
+          const mode = it.ingestion_mode ?? (e?.ingestionMode === "ai" ? "thread" : e?.ingestionMode) ?? "thread";
+          const settings = { ...((e?.settings as Record<string, unknown>) ?? {}),
+            ...(it.emoji !== undefined ? { emoji: it.emoji.replace(/^:|:$/g, "") } : {}), ...(it.emoji_customers !== undefined ? { emoji_customers: it.emoji_customers } : {}) };
           if (e) {
-            await tx.update(schema.channelEndpoints).set({ name: c.name, endpointType: type, defaultAccountId: type === "customer" ? account : null, status: it.enabled ? "active" : "disabled", updatedAt: new Date() })
+            await tx.update(schema.channelEndpoints).set({ name: c.name, endpointType: type, defaultAccountId: type === "customer" ? account : null, status: it.enabled ? "active" : "disabled",
+              ingestionMode: mode, settings, updatedAt: new Date() })
               .where(eq(schema.channelEndpoints.id, e.id));
           } else if (it.enabled) {
             await tx.insert(schema.channelEndpoints).values({ id: newId("channelEndpoint"), workspaceId: ctx.workspaceId, connectionId: conn.id, kind: "slack_channel", externalId: c.id, name: c.name,
-              endpointType: type, defaultAccountId: type === "customer" ? account : null });
+              endpointType: type, defaultAccountId: type === "customer" ? account : null, ingestionMode: mode, settings });
           } else continue;
-          changes.push({ channel: c.id, name: c.name, enabled: it.enabled, type });
+          changes.push({ channel: c.id, name: c.name, enabled: it.enabled, type, mode });
         }
         if (changes.length) await audit(tx, ctx, "slack.channels_updated", conn.id, { changes });
       });

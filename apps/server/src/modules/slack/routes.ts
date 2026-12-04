@@ -5,11 +5,12 @@ import { AppError } from "@tickzy/shared";
 import type { Db } from "@tickzy/db";
 import { requireMember, WorkspaceHeader } from "../../http/auth.ts";
 import { SlackApiError } from "../../lib/slack-api.ts";
-import { ENDPOINT_TYPES, PENDING_INSTALL_TTL_MS, type PendingInstall, type createSlackService } from "./service.ts";
+import { ENDPOINT_TYPES, INGESTION_MODES, PENDING_INSTALL_TTL_MS, type PendingInstall, type createSlackService } from "./service.ts";
 
 const Channel = z.object({
   slack_channel_id: z.string(), name: z.string(), is_private: z.boolean(), is_member: z.boolean(), is_ext_shared: z.boolean(),
-  endpoint: z.object({ id: z.string(), endpoint_type: z.enum(ENDPOINT_TYPES), default_account_id: z.string().nullable(), status: z.enum(["active", "disabled"]) }).nullable(),
+  endpoint: z.object({ id: z.string(), endpoint_type: z.enum(ENDPOINT_TYPES), default_account_id: z.string().nullable(), status: z.enum(["active", "disabled"]),
+    ingestion_mode: z.enum(INGESTION_MODES), emoji: z.string(), emoji_customers: z.boolean() }).nullable(),
 });
 const ChannelList = z.object({ data: z.array(Channel), truncated: z.boolean() });
 
@@ -90,6 +91,7 @@ export function slackRoutes(db: Db, service: ReturnType<typeof createSlackServic
         body: z.object({ channels: z.array(z.object({
           slack_channel_id: z.string().regex(/^[CG][A-Z0-9]{4,30}$/), enabled: z.boolean(), endpoint_type: z.enum(ENDPOINT_TYPES).optional(),
           default_account_id: z.string().max(64).nullable().optional(),
+          ingestion_mode: z.enum(INGESTION_MODES).optional(), emoji: z.string().max(64).optional(), emoji_customers: z.boolean().optional(),
         }).strict()).min(1).max(500) }).strict(),
         response: { 200: ChannelList } },
     }, async (req) => service.configureChannels(await requireMember(db, req, "channels:manage"), req.body.channels));
