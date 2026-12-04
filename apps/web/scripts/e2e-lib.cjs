@@ -51,4 +51,28 @@ function createRun(logPath) {
   return { check, axeCheck, noOverflow, logSize, waitForLink, signIn, signUpWithWorkspace, finish };
 }
 
-module.exports = { chromium, BASE, API, createRun };
+const WIDGET_ORIGIN = "http://widget.localhost:3000";
+/**
+ * A customer's product for the chat widget checks (T-308b/c): strict CSP allowing the widget origin for scripts and
+ * frames only; its "backend" signs `?user=<id>` with the widget secret (HMAC) into window.tickzySettings.
+ * `state.snippet` / `state.secret` are read per request (filled once Settings showed them).
+ */
+function createHostSite(state) {
+  const crypto = require("crypto");
+  const http = require("http");
+  return http.createServer((req, res) => {
+    const url = new URL(req.url, "http://x");
+    const user = url.searchParams.get("user");
+    if (url.pathname === "/settings.js") {
+      const identity = user ? { user_id: user, user_hash: crypto.createHmac("sha256", state.secret).update(user).digest("hex"), email: `${user}@globex.example`, name: `User ${user}` } : null;
+      res.writeHead(200, { "content-type": "text/javascript" });
+      return res.end(`window.tickzySettings = ${JSON.stringify({ identity })};`);
+    }
+    res.writeHead(200, { "content-type": "text/html", "content-security-policy": `default-src 'self'; script-src 'self' ${WIDGET_ORIGIN}; frame-src ${WIDGET_ORIGIN}; style-src 'self'; object-src 'none'` });
+    res.end(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Globex app</title></head><body><main><h1>Globex dashboard</h1>
+<p>Customer product page.</p></main><script src="/settings.js${user ? `?user=${encodeURIComponent(user)}` : ""}"></script>
+${state.snippet}</body></html>`);
+  });
+}
+
+module.exports = { chromium, BASE, API, WIDGET_ORIGIN, createHostSite, createRun };

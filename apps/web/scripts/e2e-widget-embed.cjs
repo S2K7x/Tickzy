@@ -2,35 +2,17 @@
 // CSP, embeds the widget from WIDGET_ORIGIN using the snippet copied from Settings (SRI-pinned loader).
 // Server env: WIDGET_ORIGIN=http://widget.localhost:3000 TOKEN_ENCRYPTION_KEYS=k1:<base64 32 bytes> (plus the usual).
 // Usage: node scripts/e2e-widget-embed.cjs <server-log-path> <screenshot-dir>
-const crypto = require("crypto");
 const fs = require("fs");
 const http = require("http");
 const path = require("path");
-const { chromium, BASE, createRun } = require("./e2e-lib.cjs");
+const { chromium, BASE, WIDGET_ORIGIN: WIDGET, createHostSite, createRun } = require("./e2e-lib.cjs");
 const [logPath, shots] = process.argv.slice(2);
 const { check, signUpWithWorkspace, finish } = createRun(logPath);
 const axeSrc = fs.readFileSync(require.resolve("axe-core/axe.min.js", { paths: [__dirname] }), "utf8");
 const RUN = Date.now().toString(36);
-const WIDGET = "http://widget.localhost:3000";
-let snippet = "";
-let secret = "";
 
-// The customer's product: strict CSP, the widget origin allowed for scripts and frames only. Its backend signs the user.
-const site = http.createServer((req, res) => {
-  const url = new URL(req.url, "http://x");
-  const csp = `default-src 'self'; script-src 'self' ${WIDGET}; frame-src ${WIDGET}; style-src 'self'; object-src 'none'`;
-  if (url.pathname === "/settings.js") {
-    const user = url.searchParams.get("user");
-    const identity = user ? { user_id: user, user_hash: crypto.createHmac("sha256", secret).update(user).digest("hex"), email: `${user}@globex.example`, name: `User ${user}` } : null;
-    res.writeHead(200, { "content-type": "text/javascript" });
-    return res.end(`window.tickzySettings = ${JSON.stringify({ identity })};`);
-  }
-  const user = url.searchParams.get("user");
-  res.writeHead(200, { "content-type": "text/html", "content-security-policy": csp });
-  res.end(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Globex app</title></head><body><main><h1>Globex dashboard</h1>
-<p>Customer product page.</p></main><script src="/settings.js${user ? `?user=${encodeURIComponent(user)}` : ""}"></script>
-${snippet}</body></html>`);
-});
+const state = { snippet: "", secret: "" };
+const site = createHostSite(state);
 
 (async () => {
   await Promise.all([new Promise((r) => site.listen(4174, "127.0.0.1", r)), new Promise((r) => http.createServer(site.listeners("request")[0]).listen(4175, "127.0.0.1", r))]);
@@ -40,14 +22,14 @@ ${snippet}</body></html>`);
   await signUpWithWorkspace(app, `embed-${RUN}@example.com`, "Acme Cloud", `embed-${RUN}`);
   await app.goto(`${BASE}/settings/widget`);
   await app.getByRole("button", { name: "Create chat widget" }).click();
-  secret = (await app.getByLabel("Identity secret").textContent()).trim();
+  state.secret = (await app.getByLabel("Identity secret").textContent()).trim();
   check(await app.getByText(/Add at least one allowed website/).isVisible(), "Settings warns while no website is allowed");
   await app.getByLabel("Greeting").fill("Hi from Acme support!");
   await app.getByLabel(/Allowed websites/).fill("http://localhost:4174");
   await app.getByRole("button", { name: "Save widget" }).click();
   await app.getByText("Widget saved.").waitFor();
-  snippet = (await app.getByLabel("Install snippet").textContent()).trim();
-  check(/integrity="sha384-[A-Za-z0-9+/=]{64}"/.test(snippet) && snippet.includes(`${WIDGET}/widget/loader.v1.js`), "install snippet carries the loader URL and its SRI hash");
+  state.snippet = (await app.getByLabel("Install snippet").textContent()).trim();
+  check(/integrity="sha384-[A-Za-z0-9+/=]{64}"/.test(state.snippet) && state.snippet.includes(`${WIDGET}/widget/loader.v1.js`), "install snippet carries the loader URL and its SRI hash");
 
   // Anonymous visitor on the allowed site.
   const host = await ctx.newPage();

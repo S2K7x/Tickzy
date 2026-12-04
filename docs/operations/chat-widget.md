@@ -20,6 +20,12 @@ no longer answer `/widget/*`.
   `Tickzy.identify({ user_id, user_hash, email, name })` after sign-in and `Tickzy.reset()` on sign-out.
 - If their site has a CSP, allow the widget origin in `script-src` and `frame-src`.
 
+## Reply emails (T-308c)
+A team reply the visitor has not seen (chat not open and visible) for `WIDGET_EMAIL_DELAY_SECONDS` (default 300) is
+emailed through the operator's email transport (`EMAIL_TRANSPORT=postmark` in production) — only to the address the
+customer's backend vouched for in a signed session; anonymous visitors are never emailed. Several replies → one email.
+Replies to that email are not received yet (T-308d). Each email has an unsubscribe link (one click asks, a button confirms).
+
 ## Rules for changing the widget
 - **Never change `loader.v1.js` after release**: customers pinned its hash. New loader behaviour ships as
   `loader.v2.js` (and Settings shows the new snippet); keep serving v1.

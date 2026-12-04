@@ -67,6 +67,8 @@ const ConfigSchema = z
     FILES_ORIGIN: z.url().optional(),
     /** Separate origin that serves the chat widget's iframe, loader and visitor API (ADR-043, T-308b). */
     WIDGET_ORIGIN: z.url().optional(),
+    /** How long a team reply may stay unseen in the widget before it is emailed to a verified visitor (T-308c). */
+    WIDGET_EMAIL_DELAY_SECONDS: z.coerce.number().int().min(10).max(86_400).optional(),
     FILES_SIGNING_SECRET: z.string().min(32, "use at least 32 random characters").max(200).optional(),
     CLAMD_HOST: z.string().min(1).default("127.0.0.1"),
     CLAMD_PORT: z.coerce.number().int().min(1).max(65535).default(3310),

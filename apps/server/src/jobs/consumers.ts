@@ -11,6 +11,8 @@ import type { Scanner } from "../lib/scanner.ts";
 import type { SlackApi } from "../lib/slack-api.ts";
 import type { Vault } from "../lib/vault.ts";
 import { postTriageThread } from "../modules/slack/triage.ts";
+import type { EmailTransport } from "../lib/email.ts";
+import { notifyUnseenReplies, WIDGET_NOTIFY_DELAY_MS, widgetReplyToCheck } from "../modules/widget/notify.ts";
 
 /** Job payload produced by the outbox relay. */
 export interface OutboxJob {
@@ -25,19 +27,22 @@ export const DELIVER_MESSAGE_QUEUE = "deliver-message";
 export const PROCESS_INBOUND_QUEUE = "process-inbound";
 export const SCAN_ATTACHMENT_QUEUE = "scan-attachment";
 export const SLACK_TRIAGE_QUEUE = "slack-triage";
+export const WIDGET_REPLY_QUEUE = "widget-reply";
+export const WIDGET_NOTIFY_QUEUE = "widget-notify";
 
 /**
  * Central registry of event subscriptions and their consumers. Modules add entries here as they are built
  * (SLA recompute in M4, AI triage in M5, webhooks in M6 …).
  */
-export function registerConsumers(deps: { database: Database; queue: JobQueue; channels: DeliveryRegistry; ingest?: IngestRegistry | undefined; files?: { store: ObjectStore; scanner: Scanner | null } | null | undefined; slack?: { api: SlackApi; vault: Vault; appOrigin: string } | null | undefined; log: (msg: string, err?: unknown) => void }): { subscriptions: Subscriptions; start(): Promise<void> } {
+export function registerConsumers(deps: { database: Database; queue: JobQueue; channels: DeliveryRegistry; ingest?: IngestRegistry | undefined; files?: { store: ObjectStore; scanner: Scanner | null } | null | undefined; slack?: { api: SlackApi; vault: Vault; appOrigin: string } | null | undefined; widgetEmail?: { email: EmailTransport; widgetOrigin: string; delayMs?: number } | null | undefined; log: (msg: string, err?: unknown) => void }): { subscriptions: Subscriptions; start(): Promise<void> } {
   const ingest = deps.ingest ?? createIngestRegistry();
   const subscriptions = new Subscriptions()
     .subscribe("message.created", DELIVER_MESSAGE_QUEUE)
     .subscribe("message.retry_requested", DELIVER_MESSAGE_QUEUE)
     .subscribe("inbound.received", PROCESS_INBOUND_QUEUE)
     .subscribe("attachment.received", SCAN_ATTACHMENT_QUEUE)
-    .subscribe("issue.created", SLACK_TRIAGE_QUEUE);
+    .subscribe("issue.created", SLACK_TRIAGE_QUEUE)
+    .subscribe("message.delivered", WIDGET_REPLY_QUEUE);
   return {
     subscriptions,
     async start() {
@@ -62,6 +67,19 @@ export function registerConsumers(deps: { database: Database; queue: JobQueue; c
       await deps.queue.work<OutboxJob>(SLACK_TRIAGE_QUEUE, async (job) => {
         if (!deps.slack) return;
         await postTriageThread({ db: deps.database.db, ...deps.slack }, { workspaceId: job.data.workspace_id, issueId: String(job.data.payload.issue_id) });
+      }, { concurrency: 2 });
+      // T-308c: a delivered team reply in a widget chat → check a few minutes later whether the visitor saw it; if not,
+      // email it to their host-verified address (ADR-043). Without a widget origin (no unsubscribe link): nothing.
+      await deps.queue.work<OutboxJob>(WIDGET_REPLY_QUEUE, async (job) => {
+        if (!deps.widgetEmail) return;
+        const conversationId = await widgetReplyToCheck(deps.database.db, job.data.workspace_id, String(job.data.payload.message_id));
+        if (!conversationId) return;
+        await deps.queue.send(WIDGET_NOTIFY_QUEUE, { workspace_id: job.data.workspace_id, conversation_id: conversationId },
+          { startAfter: Date.now() + (deps.widgetEmail.delayMs ?? WIDGET_NOTIFY_DELAY_MS) });
+      }, { concurrency: 2 });
+      await deps.queue.work<{ workspace_id: string; conversation_id: string }>(WIDGET_NOTIFY_QUEUE, async (job) => {
+        if (!deps.widgetEmail) return;
+        await notifyUnseenReplies(deps.database.db, deps.widgetEmail.email, { workspaceId: job.data.workspace_id, conversationId: job.data.conversation_id, widgetOrigin: deps.widgetEmail.widgetOrigin });
       }, { concurrency: 2 });
     },
   };

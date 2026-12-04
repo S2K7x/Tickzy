@@ -8,6 +8,7 @@ import { connectionContext, type Vault } from "../../lib/vault.ts";
 import { addEmailIdentity, linkIdentityToEmailContact, normalizeIdentityKey } from "../customers/resolution.ts";
 import { recordInboundMessage } from "../messages/inbound.ts";
 import { authorName } from "../messages/service.ts";
+import { markSeen } from "./notify.ts";
 
 /**
  * Chat widget (T-308a, ADR-043; threat model §6.5, TM-11). Admin settings (key, allowed origins, identity secret in
@@ -153,9 +154,13 @@ export function createVisitorService(db: Db, vault: Vault | null) {
     const [v] = await tx.insert(schema.widgetVisitors).values({ id: newId("widgetVisitor"), workspaceId: target.workspaceId, endpointId: target.endpointId, tokenHash: sha256(token), externalUserId }).returning();
     return { visitor: v!, token };
   }
-  async function messagesOf(tx: Tx, target: WidgetTarget, v: typeof schema.widgetVisitors.$inferSelect, after?: string): Promise<VisitorMessage[]> {
+  async function conversationOf(tx: Tx, target: WidgetTarget, v: typeof schema.widgetVisitors.$inferSelect) {
     const [conv] = await tx.select({ id: schema.conversations.id }).from(schema.conversations).where(and(eq(schema.conversations.channelKind, "widget"),
       eq(schema.conversations.endpointId, target.endpointId), eq(schema.conversations.externalThreadKey, threadKeyOf(v))));
+    return conv ?? null;
+  }
+  async function messagesOf(tx: Tx, target: WidgetTarget, v: typeof schema.widgetVisitors.$inferSelect, after?: string): Promise<VisitorMessage[]> {
+    const conv = await conversationOf(tx, target, v);
     if (!conv) return [];
     const [cursor] = after ? await tx.select({ createdAt: schema.messages.createdAt }).from(schema.messages).where(and(eq(schema.messages.id, after), eq(schema.messages.conversationId, conv.id))) : [];
     // Public messages only: internal notes are never shown to the visitor (FR-3.5).
@@ -211,11 +216,16 @@ export function createVisitorService(db: Db, vault: Vault | null) {
       });
     },
 
-    async list(target: WidgetTarget, token: string | null, after?: string) {
+    /** `seen`: the frame polls with it while the chat is open and visible — no email fallback for what was seen (T-308c). */
+    async list(target: WidgetTarget, token: string | null, after?: string, seen = false) {
       return withWorkspace(db, { workspaceId: target.workspaceId }, async (tx) => {
         const v = await visitorByToken(tx, target, token);
         if (!v) throw new AppError("unauthenticated", "Unknown visitor");
         await tx.update(schema.widgetVisitors).set({ lastSeenAt: new Date() }).where(eq(schema.widgetVisitors.id, v.id));
+        if (seen) {
+          const conv = await conversationOf(tx, target, v);
+          if (conv) await markSeen(tx, target.workspaceId, conv.id);
+        }
         return { messages: await messagesOf(tx, target, v, after) };
       });
     },
@@ -242,6 +252,8 @@ export function createVisitorService(db: Db, vault: Vault | null) {
           if (ident) await tx.update(schema.widgetVisitors).set({ contactId: ident.contactId }).where(eq(schema.widgetVisitors.id, v.id));
         }
         if (v.externalUserId && v.verifiedEmail) await addEmailIdentity(tx, target.workspaceId, "widget", key, v.verifiedEmail);
+        const conv = await conversationOf(tx, target, v);
+        if (conv) await markSeen(tx, target.workspaceId, conv.id); // writing in the chat means it is open
         const [m] = await tx.select().from(schema.messages).where(inArray(schema.messages.id, [result.messageId]));
         return { id: m!.id, from: "visitor" as const, author: null, body: m!.bodyText, created_at: m!.createdAt.toISOString(), duplicate: result.duplicate };
       });

@@ -128,7 +128,9 @@ export function mount(opts) {
     try {
       if (token && !doc.hidden) {
         const after = lastId();
-        const res = await api("GET", `/widget/v1/messages${after ? `?after=${encodeURIComponent(after)}` : ""}`);
+        // `seen` while the chat is open and the page visible: the server then emails nothing for these replies (T-308c).
+        const query = [after ? `after=${encodeURIComponent(after)}` : "", open ? "seen=1" : ""].filter(Boolean).join("&");
+        const res = await api("GET", `/widget/v1/messages${query ? `?${query}` : ""}`);
         if (g !== generation) return;
         if (res.status === 200) merge(res.body.messages);
         else if (res.status === 401) { token = null; write(null); }

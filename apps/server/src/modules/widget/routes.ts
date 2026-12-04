@@ -79,14 +79,14 @@ export function widgetRoutes(db: Db, vault: Vault | null, opts: { store: RateLim
     });
     r.get("/widget/v1/messages", {
       schema: { tags: ["widget"], summary: "The visitor's conversation (public messages only), optionally after a message id", security: [], headers: WidgetHeaders,
-        querystring: z.object({ after: z.string().max(64).optional() }), response: { 200: z.object({ messages: z.array(VisitorMessage) }) } },
+        querystring: z.object({ after: z.string().max(64).optional(), seen: z.enum(["1"]).optional() }), response: { 200: z.object({ messages: z.array(VisitorMessage) }) } },
     }, async (req, reply) => {
       const t = await target(req);
       // Polling is limited per visitor (the frame polls every few seconds while open), not per widget: a busy site's
       // visitors must not exhaust each other's budget. The global per-IP limit still applies.
       const token = tokenOf(req);
       if (token) limit(reply, `widget-poll:${token.slice(0, 16)}`, opts.pollsPerVisitorPerMin ?? 60, "Too many requests for this chat");
-      return visitors.list(t, token, req.query.after);
+      return visitors.list(t, token, req.query.after, req.query.seen === "1");
     });
     r.post("/widget/v1/messages", {
       schema: { tags: ["widget"], summary: "Send a message as the visitor (idempotent per client_message_id)", security: [], headers: WidgetHeaders,

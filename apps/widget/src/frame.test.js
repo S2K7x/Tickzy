@@ -98,6 +98,22 @@ describe("widget frame", () => {
     expect(localStorage.getItem(`tickzy:${KEY}`)).toBe("tok-2");
   });
 
+  it("polls report `seen` only while the chat is open", async () => {
+    const { fn, calls } = fakeFetch({
+      "POST /widget/v1/session": () => ({ status: 200, body: session() }),
+      "GET /widget/v1/messages": () => ({ status: 200, body: { messages: [] } }),
+    });
+    const { win, parent } = framedWin();
+    const api = mount({ doc: document, win, key: KEY, fetchFn: fn });
+    window.dispatchEvent(new MessageEvent("message", { data: { type: "tickzy:init", identity: null }, source: /** @type {any} */ (parent) }));
+    await flush();
+    await api.poll();
+    expect(calls.at(-1)?.url).toBe("/widget/v1/messages");
+    api.setOpen(true);
+    await flush();
+    expect(calls.at(-1)?.url).toBe("/widget/v1/messages?seen=1");
+  });
+
   it("asIdentity accepts only the documented shape", () => {
     expect(asIdentity({ user_id: "u", user_hash: "h", email: "e", name: "n", extra: 1 })).toEqual({ user_id: "u", user_hash: "h", email: "e", name: "n" });
     expect(asIdentity({ user_id: 1, user_hash: "h" })).toBeNull();

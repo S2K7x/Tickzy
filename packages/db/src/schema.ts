@@ -394,6 +394,15 @@ export const widgetVisitors = pgTable("widget_visitors", {
   lastSeenAt: ts("last_seen_at").notNull().defaultNow(),
 });
 
+export const widgetConversationState = pgTable("widget_conversation_state", {
+  conversationId: text("conversation_id").primaryKey(),
+  workspaceId: text("workspace_id").notNull(),
+  seenAt: ts("seen_at"),
+  notifiedAt: ts("notified_at"),
+  emailOptOut: boolean("email_opt_out").notNull().default(false),
+  unsubscribeToken: text("unsubscribe_token").notNull(),
+});
+
 export const inboundEvents = pgTable("inbound_events", {
   id: text("id").primaryKey(),
   workspaceId: text("workspace_id").notNull(),
