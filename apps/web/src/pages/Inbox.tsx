@@ -332,11 +332,17 @@ function TimelineRow({ item, memberName, undeliverable }: { item: TimelineItem; 
           <span className="ml-1.5 font-semibold text-warn" title="This channel cannot deliver replies yet: the reply is saved on the issue but the customer did not receive it.">Not sent</span>
         )}
       </span>
+      {m.meta?.erased ? (
+        <p className="m-0 max-w-[85%] rounded-2xl border border-dashed border-line px-3.5 py-2.5 text-[13px] italic text-muted">
+          Removed: this message came from Slack, and Slack data is erased after Slack is disconnected.
+        </p>
+      ) : <>
       {m.meta && <MessageFlags meta={m.meta} />}
       <div className={`min-w-0 max-w-[85%] rounded-2xl px-3.5 py-2.5 text-sm [overflow-wrap:anywhere] ${internal ? "border border-dashed border-warn bg-warn-soft text-fg" : customer ? "border border-line bg-surface-2 text-fg" : "bg-primary text-primary-fg"}`}>
         <MessageBody text={m.body.text} ast={m.body.ast} attachments={m.attachments ?? []} />
       </div>
       <AttachmentList files={(m.attachments ?? []).filter((a) => !a.content_id || !shownImageIds(m.body.ast, m.attachments ?? []).has(a.content_id))} />
+      </>}
       {m.delivery_state === "failed" && m.meta?.delivery_error && (
         <p className="max-w-[85%] text-right text-[12px] text-danger">{m.meta.delivery_error} The customer did not receive this reply.</p>
       )}

@@ -44,7 +44,8 @@ export function slackRoutes(db: Db, service: ReturnType<typeof createSlackServic
     const r = app.withTypeProvider<ZodTypeProvider>();
     r.get("/v1/channels/slack", {
       schema: { tags: ["channels"], summary: "Slack connection (no secrets); `configured` is false when the server has no Slack app", headers: WorkspaceHeader,
-        response: { 200: z.object({ configured: z.boolean(), connection: Connection.nullable() }) } },
+        response: { 200: z.object({ configured: z.boolean(), connection: Connection.nullable(),
+          pending_erasure: z.array(z.object({ id: z.string(), team_name: z.string(), revoked_at: z.string().nullable(), erase_after: z.string().nullable() })) }) } },
     }, async (req) => service.status(await requireMember(db, req, "channels:manage")));
 
     r.post("/v1/channels/slack/install", {
@@ -84,6 +85,13 @@ export function slackRoutes(db: Db, service: ReturnType<typeof createSlackServic
         throw err;
       }
     });
+
+    // ADR-044: erase a disconnected Slack workspace's data now instead of after the 30-day grace period. Irreversible.
+    r.post("/v1/channels/slack/erase", {
+      schema: { tags: ["channels"], summary: "Erase the data of a disconnected Slack workspace now (irreversible; audited)", headers: WorkspaceHeader,
+        body: z.object({ connection_id: z.string().regex(/^chc_[0-9A-Za-z]{1,40}$/) }).strict(),
+        response: { 200: z.object({ messages: z.number(), issues: z.number(), contacts: z.number(), identities: z.number(), channels: z.number(), events: z.number() }) } },
+    }, async (req) => service.eraseNow(await requireMember(db, req, "channels:manage"), req.body.connection_id));
 
     r.get("/v1/channels/slack/channels", {
       schema: { tags: ["channels"], summary: "Slack channels Tickzy can see, with their configuration (live from Slack)", headers: WorkspaceHeader, response: { 200: ChannelList } },

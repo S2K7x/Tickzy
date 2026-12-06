@@ -329,7 +329,10 @@ export const channelConnections = pgTable("channel_connections", {
   status: text("status", { enum: ["active", "disabled", "revoked"] }).notNull().default("active"),
   settings: jsonb("settings").$type<Record<string, unknown>>().notNull().default({}),
   createdAt: ts("created_at").notNull().defaultNow(),
-  updatedAt: ts("updated_at").notNull().defaultNow(),
+  updatedAt: ts("updated_at").notNull().defaultNow(),  /** ADR-044: when Slack was disconnected, and when its data is (or was) erased. */
+  revokedAt: ts("revoked_at"),
+  eraseAfter: ts("erase_after"),
+  erasedAt: ts("erased_at"),
 });
 
 export const channelEndpoints = pgTable("channel_endpoints", {

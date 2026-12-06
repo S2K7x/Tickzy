@@ -6,6 +6,7 @@ import type { MemberContext } from "../../http/auth.ts";
 import { isUniqueViolation } from "../../lib/pg-errors.ts";
 import { SLACK_BOT_SCOPES, SlackApiError, type SlackApi, type SlackChannel } from "../../lib/slack-api.ts";
 import { connectionContext, type Vault } from "../../lib/vault.ts";
+import { eraseSlackConnection, pendingErasures, revokeSlackConnection } from "./erasure.ts";
 
 /**
  * Slack connection of a workspace (T-304a, ADR-038; threat model §6.2). One Slack workspace per Tickzy workspace and
@@ -97,7 +98,9 @@ export function createSlackService(deps: SlackDeps) {
 
     status: (ctx: MemberContext) => withWorkspace(deps.db, ctx, async (tx) => {
       const c = await activeSlack(tx);
-      return { configured: configured(), connection: c ? toDto(c) : null };
+      const pending = (await pendingErasures(tx)).map((p) => ({ id: p.id, team_name: String((p.settings as Settings).team_name ?? ""), revoked_at: p.revokedAt?.toISOString() ?? null,
+        erase_after: p.eraseAfter?.toISOString() ?? null }));
+      return { configured: configured(), connection: c ? toDto(c) : null, pending_erasure: pending };
     }),
 
     /** Step 1: the Slack authorize URL plus the pending-install record the route stores in a cookie. */
@@ -128,14 +131,17 @@ export function createSlackService(deps: SlackDeps) {
       const settings: Settings = { team_name: result.team.name, bot_user_id: result.botUserId, app_id: result.appId, scopes: result.scope.split(",").filter(Boolean), installed_by: ctx.userId };
       try {
         return await withWorkspace(deps.db, ctx, async (tx) => {
-          const existing = await activeSlack(tx);
-          if (existing && existing.externalTenantId !== result.team.id) {
+          const active = await activeSlack(tx);
+          if (active && active.externalTenantId !== result.team.id) {
             throw new AppError("conflict", "This workspace is already connected to another Slack workspace; disconnect it first.");
           }
+          // Reconnecting the same Slack workspace before its data is erased continues that connection and stops the clock (ADR-044).
+          const existing = active ?? (await pendingErasures(tx)).find((c) => c.externalTenantId === result.team.id) ?? null;
           const id = existing?.id ?? newId("channelConnection");
           const credentialsEnc = vault.seal(JSON.stringify({ bot_token: result.accessToken }), connectionContext(ctx.workspaceId, id));
           const [row] = existing
-            ? await tx.update(schema.channelConnections).set({ credentialsEnc, settings, updatedAt: new Date() }).where(eq(schema.channelConnections.id, id)).returning()
+            ? await tx.update(schema.channelConnections).set({ credentialsEnc, settings, status: "active", revokedAt: null, eraseAfter: null, updatedAt: new Date() })
+              .where(eq(schema.channelConnections.id, id)).returning()
             : await tx.insert(schema.channelConnections).values({ id, workspaceId: ctx.workspaceId, kind: "slack", externalTenantId: result.team.id, credentialsEnc, settings }).returning();
           await audit(tx, ctx, "slack.connected", id, { team_id: result.team.id, team_name: result.team.name, scopes: settings.scopes, reinstall: !!existing });
           return toDto(row!);
@@ -227,9 +233,17 @@ export function createSlackService(deps: SlackDeps) {
         }
       }
       await withWorkspace(deps.db, ctx, async (tx) => {
-        await tx.update(schema.channelConnections).set({ status: "revoked", credentialsEnc: null, updatedAt: new Date() }).where(eq(schema.channelConnections.id, conn.id));
-        await tx.update(schema.channelEndpoints).set({ status: "disabled", updatedAt: new Date() }).where(eq(schema.channelEndpoints.connectionId, conn.id));
+        await revokeSlackConnection(tx, conn.id); // token gone, channels off, 30-day erasure clock (ADR-044)
         await audit(tx, ctx, "slack.disconnected", conn.id, { team_id: conn.externalTenantId });
+      });
+    },
+
+    /** Erase now (ADR-044): an admin need not wait for the 30 days. Only revoked, not yet erased connections. */
+    async eraseNow(ctx: MemberContext, connectionId: string) {
+      return withWorkspace(deps.db, ctx, async (tx) => {
+        const r = await eraseSlackConnection(tx, ctx.workspaceId, connectionId, ctx.actor);
+        if (!r) throw new AppError("not_found", "No Slack data is waiting to be erased for that connection.");
+        return r;
       });
     },
   };

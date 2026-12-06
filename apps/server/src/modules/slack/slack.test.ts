@@ -89,7 +89,7 @@ afterAll(async () => { await app.close(); await t.teardown(); fake.closeAllConne
 describe("Slack install (T-304a)", () => {
   it("only admins start an install; the Slack URL carries our client, minimal bot scopes, redirect and a random state", async () => {
     expect((await app.inject({ method: "POST", url: "/v1/channels/slack/install", headers: auth(bob, ws) })).statusCode).toBe(403);
-    expect((await app.inject({ url: "/v1/channels/slack", headers: auth(alice, ws) })).json()).toEqual({ configured: true, connection: null });
+    expect((await app.inject({ url: "/v1/channels/slack", headers: auth(alice, ws) })).json()).toEqual({ configured: true, connection: null, pending_erasure: [] });
     const { url, cookie, setCookie } = await start();
     expect(url.origin + url.pathname).toBe("https://slack.com/oauth/v2/authorize");
     expect(url.searchParams.get("client_id")).toBe(CLIENT_ID);
@@ -208,7 +208,7 @@ describe("Slack install (T-304a)", () => {
     expect((await app.inject({ url: "/v1/channels/slack", headers: auth(alice, ws) })).json().connection).toBeNull();
     expect((await app.inject({ url: "/v1/channels/slack", headers: auth(alice, ws2) })).json().connection.team_id).toBe("T0ACME");
     const plain = await buildApp({ config: testConfig, database: t.database, email: t.email });
-    expect((await plain.inject({ url: "/v1/channels/slack", headers: auth(alice, ws) })).json()).toEqual({ configured: false, connection: null });
+    expect((await plain.inject({ url: "/v1/channels/slack", headers: auth(alice, ws) })).json()).toMatchObject({ configured: false, connection: null }); // its earlier disconnect is still pending erasure (ADR-044)
     expect((await plain.inject({ method: "POST", url: "/v1/channels/slack/install", headers: auth(alice, ws) })).statusCode).toBe(409);
     await plain.close();
   });

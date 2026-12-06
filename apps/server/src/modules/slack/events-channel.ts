@@ -10,6 +10,7 @@ import { SlackApiError, type SlackApi, type SlackUser } from "../../lib/slack-ap
 import { connectionContext, type Vault } from "../../lib/vault.ts";
 import { MAX_SLACK_TEXT, mentionedUsers, slackToPlain } from "./text.ts";
 import { joinsGroup, tsSeconds } from "./segment.ts";
+import { revokeSlackConnection } from "./erasure.ts";
 
 /**
  * Slack Events API (T-305a, ADR-039; threat model §6.2). Verify → parse → route by the receiving installation →
@@ -91,8 +92,7 @@ export function slackEventsChannel(opts: SlackEventsOptions): InboundChannel {
       if ((conn.settings as { app_id?: string }).app_id !== p.api_app_id) return "ignored";
 
       if (e.type === "app_uninstalled" || (e.type === "tokens_revoked" && (e.tokens?.bot?.length ?? 0) > 0)) {
-        await tx.update(schema.channelConnections).set({ status: "revoked", credentialsEnc: null, updatedAt: new Date() }).where(eq(schema.channelConnections.id, conn.id));
-        await tx.update(schema.channelEndpoints).set({ status: "disabled", updatedAt: new Date() }).where(eq(schema.channelEndpoints.connectionId, conn.id));
+        await revokeSlackConnection(tx, conn.id); // token gone, channels off, 30-day erasure clock (ADR-044)
         await tx.insert(schema.auditLog).values({ id: newId("auditLog"), workspaceId: ev.workspaceId, actorType: "system", actorId: null, action: "slack.disconnected", targetType: "channel_connection", targetId: conn.id, metadata: { reason: e.type } });
         return "processed";
       }

@@ -400,7 +400,8 @@ export function createIssuesService(db: Db, opts: IssuesServiceOptions = {}) {
       const CAP = 1000;
       return withWorkspace(db, ctx, async (tx) => {
         const issue = await resolveIssueRef(tx, ref);
-        const msgs = await tx.select().from(schema.messages).where(and(eq(schema.messages.issueId, issue.id), isNull(schema.messages.deletedAt))).orderBy(asc(schema.messages.createdAt)).limit(CAP + 1);
+        // Deleted messages are hidden; erased Slack messages (ADR-044) stay as an explained placeholder (their text is already gone).
+        const msgs = await tx.select().from(schema.messages).where(and(eq(schema.messages.issueId, issue.id), or(isNull(schema.messages.deletedAt), sql`${schema.messages.meta} ? 'erased'`))).orderBy(asc(schema.messages.createdAt)).limit(CAP + 1);
         const evts = await tx.select().from(schema.issueEvents).where(eq(schema.issueEvents.issueId, issue.id)).orderBy(asc(schema.issueEvents.id)).limit(CAP + 1);
         const files = msgs.length
           ? await tx.select().from(schema.attachments).where(inArray(schema.attachments.messageId, msgs.map((m) => m.id))).orderBy(asc(schema.attachments.position))

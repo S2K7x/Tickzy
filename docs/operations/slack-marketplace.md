@@ -1,0 +1,67 @@
+# Slack Marketplace submission package (T-310)
+
+The answers Slack's Marketplace review asks for, taken from what Tickzy actually does (code and tests named in each
+row). **Status: draft, not submitted.** It must not be submitted before the open items at the end are closed, in
+particular the founder's Slack ToS legal review (threat model §6.4).
+
+Keep this file in sync with `SLACK_BOT_SCOPES` (`apps/server/src/lib/slack-api.ts`), the event list in
+[`slack-app.md`](slack-app.md) and ADR-038/039/040/041/042/044.
+
+## 1. What the app does (listing text)
+Tickzy is a customer-support inbox for B2B teams. Admins connect Slack and choose the channels Tickzy listens to:
+usually Slack Connect channels shared with one customer each, plus optionally an internal triage channel. Customer
+messages in those channels become issues; agents reply from Tickzy and the reply appears in the customer's thread under
+the agent's name; teammates can discuss an issue in an internal triage thread. Nothing is read from channels an admin
+did not enable, or that Tickzy was not invited to.
+
+## 2. Scopes and why each is needed
+Bot scopes only; **no user scopes** are requested at install (`user_scope=""`, `slack.test.ts`).
+
+| Scope | Used for | Where |
+|---|---|---|
+| `channels:read`, `groups:read` | listing the channels an admin can enable (public, and private ones Tickzy was invited to) | Settings › Slack › Channels (T-304b) |
+| `channels:history`, `groups:history` | receiving messages in enabled channels through the Events API | ingestion (T-305a) |
+| `chat:write` | posting agents' replies into the customer's thread; posting an issue summary into the internal triage channel | delivery (T-306a), triage (T-307) |
+| `chat:write.customize` | showing the agent's name and avatar on a reply instead of a generic bot name | delivery (T-306a) |
+| `users:read` | the author's display name; telling a customer (other organisation) from a teammate | ingestion (T-305a) |
+| `users:read.email` | matching a Slack user to an existing customer contact by email, so one person has one history across Slack and email | ingestion (T-305a) |
+| `reactions:read` | the optional "create an issue when someone reacts with :ticket:" mode | ingestion modes (T-305b-1) |
+
+Events: `message.channels`, `message.groups`, `reaction_added`, `app_uninstalled`, `tokens_revoked`. Messages in
+channels that are not enabled are ignored before anything is stored beyond the raw event (deleted with the 30-day
+raw-event retention).
+
+## 3. Data handling
+
+| Question | Answer | Evidence |
+|---|---|---|
+| What Slack data is stored? | For enabled channels: message text (converted to plain text; Slack blocks and file URLs are dropped at intake), timestamps and channel/thread ids, the author's display name, and the author's email when Slack provides it. File **names, types and sizes** only: files are not downloaded. The workspace name and bot user id of the installation. | `events-channel.ts` parse step; ADR-039 |
+| Raw event payloads | Kept for processing and retries, deleted after 30 days. | `purge_inbound_events`, threat model §6.1 |
+| Tokens | Bot token only, envelope-encrypted (AES-256-GCM, per-secret data key wrapped by a key-encryption key, bound to its tenant and row); never returned by the API, logged or written to the audit log. | ADR-038, `lib/vault.ts`, `slack.test.ts` |
+| Who can see it? | Members of the Tickzy workspace that connected Slack. Every table is tenant-isolated with Postgres row-level security (forced) and isolation tests. | ADR-005/025, threat model §4 |
+| Training / cross-customer use | Tickzy does not train or fine-tune models on customer data, and no data or derived artefact is shared between customers. Future AI features (reply drafts) will use only the same workspace's data. | threat model §6.4, TM-8 |
+| Deletion on uninstall | On `app_uninstalled`, bot `tokens_revoked` or an admin's Disconnect: the token is deleted at once, channels stop, and **30 days later everything obtained from that Slack workspace is erased** (message text, titles of issues opened from Slack, names/emails of people known only from Slack, channel names, raw events). Reconnecting the same Slack workspace within 30 days cancels it; admins can erase immediately. Issues and replies the team wrote in Tickzy remain. | **ADR-044**, `slack-erasure.test.ts`, browser `e2e-slack-erasure.cjs` |
+| Edits and deletions in Slack | An edited message replaces our copy; a deleted message's text is erased here too. | ADR-039, `slack-events.test.ts` |
+| Deletion on request | Admins: Settings › Slack › Erase now (after disconnecting). Whole-workspace deletion and data export: **open** (NFR-4, GA). | — |
+
+## 4. Security answers
+
+| Topic | Answer |
+|---|---|
+| Request verification | Every event is verified with the signing secret (HMAC-SHA256 over `v0:timestamp:body`, constant-time compare, 5-minute replay window) before parsing; events are accepted only for our own `api_app_id` and for channels mapped to the receiving installation (ADR-039). |
+| OAuth | `state` of 256 bits bound to the signed-in admin and workspace in a `__Host-` httpOnly cookie, single-use, 10 minutes; only admins can install; a Slack workspace connected to another Tickzy workspace cannot be claimed (ADR-038). |
+| Outbound content | Agent text is escaped so Tickzy can never trigger `@channel`/`@here` or links the agent did not write; internal notes are never sent to customer channels (DB constraint + API + worker); triage posts go only to a channel confirmed at post time to be unshared (ADR-040/041). |
+| Transport and web | HTTPS only (HSTS); strict Content-Security-Policy; no third-party scripts (ADR-029). |
+| Rate limits | Slack 429s are retried with backoff by the job queue (ADR-040). |
+| Audit | Connect, disconnect, channel changes and data erasure are written to the workspace audit log (no message content). |
+| Secrets | Client secret, signing secret and encryption keys live in the server environment / a secret manager, never in the repository (CI secret scan, ADR-030). |
+| Vulnerability management | Dependency audit and SAST in CI (ADR-030). |
+
+## 5. Open items before submission
+1. **Founder: Slack ToS / API terms legal review** — confirm that storing customer conversations as the product's core function and, later, drafting answers over a workspace's own data are permitted (threat model §6.4). Blocks the public Slack launch.
+2. **Founder: privacy policy and terms pages** at public URLs, stating the retention and deletion above, the subprocessors (hosting, email provider, future AI providers) and a security contact.
+3. **Founder: support page / contact email** and the app icon/screenshots for the listing.
+4. Key-encryption keys from a cloud KMS instead of configuration (threat model §6.2, still to do).
+5. Production hosting region and backup retention to state in the answers (architecture §11: US first, EU at GA); backups contain erased data until they expire — state the backup retention.
+6. Workspace data export and whole-workspace deletion (NFR-4).
+7. Enable public distribution in the Slack app settings (`slack-app.md` step 5) only after items 1–3.

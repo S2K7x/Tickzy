@@ -147,7 +147,7 @@ _Status 2026-11-26: the shared pipeline is **built** (ADR-032) — verify-before
 | T | Edited/deleted Slack messages diverge from our copy | **Existing (T-305a):** `message_changed` replaces the text and notes the edit on the timeline (Slack does not send the previous text, so it is not kept); `message_deleted` erases the text (privacy) and notes it |
 | I | Internal notes leaking to the customer channel | Internal notes are never queued for delivery (DB CHECK + API + worker refusal, ADR-026). **Existing (T-307, ADR-041):** triage posts go only to the channel configured as **triage** (shared channels refused at configuration) and only after `conversations.info` confirms at post time it is not shared in any way (incl. pending), not archived and the bot is in it — otherwise skipped with the reason (mutant-tested); customer messages in a triage channel are ignored; Tickzy-written notes are never posted to Slack |
 | D | Slack rate limits (Tier-based; 1 req/min for unlisted apps' history) | **Partly existing (T-305a/T-306a):** 429 → event/reply retried by the queue with backoff (5 s doubling, above Slack's 1 post/s per channel); user lookups cached. **Still to do:** a shared per-installation budget honouring `Retry-After` exactly; lazy backfill (ADR-012) |
-| R | Uninstall leaves data/tokens behind | **Existing (T-305a):** `app_uninstalled` / `tokens_revoked` (bot) → token deleted, connection revoked, endpoints disabled, audited. **Still to do:** retention clock (§6.4) |
+| R | Uninstall leaves data/tokens behind | **Existing (T-305a):** `app_uninstalled` / `tokens_revoked` (bot) → token deleted, connection revoked, endpoints disabled, audited. **Existing (T-310a, ADR-044):** 30-day clock, then everything obtained from that Slack workspace is erased (reconnect cancels; admin can erase now) |
 
 ### 6.3 Email (T-302 inbound, T-303 outbound)
 | STRIDE | Threat | Required control |
@@ -167,7 +167,7 @@ _Status 2026-11-26: the shared pipeline is **built** (ADR-032) — verify-before
 ### 6.4 Slack data handling (legal constraints → technical controls)
 - **No training on Slack data:** we do not train or fine-tune models. Every message and future knowledge chunk keeps `source`; any future training/export pipeline must exclude `slack` (architecture §6). (TM-8)
 - **No cross-organisation benefit:** AI context, embeddings, similar-issue search and caches are strictly per workspace (RLS + per-tenant indexes); no shared learned artefacts across tenants. (TM-8)
-- **Minimal retention:** configurable retention for Slack-sourced content; deletion on uninstall after a grace period; documented in the privacy page and Marketplace answers (T-310).
+- **Minimal retention:** raw events 30 days; **deletion on uninstall/disconnect after a 30-day grace period — built (T-310a, ADR-044)**; Marketplace answers drafted (`docs/operations/slack-marketplace.md`, T-310); the privacy page (founder) must state the same. Configurable retention of Slack content while connected: not built (GA).
 - **Open:** the Slack ToS legal review (founder) must confirm that persistent storage of customer conversations as the product's core function, and retrieval-augmented drafting over a tenant's own data, are permitted. **M3 Slack work may proceed behind a flag; public launch of the Slack channel waits for that review.**
 
 ### 6.5 Chat widget (T-308)

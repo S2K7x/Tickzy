@@ -8,6 +8,8 @@ const smallButton = "inline-flex h-9 items-center justify-center rounded-[10px] 
 const primaryButton = "inline-flex h-11 items-center justify-center rounded-[10px] bg-primary px-4 text-sm font-semibold text-primary-fg disabled:opacity-60";
 
 interface SlackConnection { id: string; team_id: string; team_name: string; bot_user_id: string; scopes: string[]; connected_at: string }
+/** A disconnected Slack workspace whose data is erased after 30 days (ADR-044). */
+interface PendingErasure { id: string; team_name: string; revoked_at: string | null; erase_after: string | null }
 
 /** Messages for the outcome Slack's redirect brings back (`/settings/slack?connected=1|error=…`). */
 const OUTCOME: Record<string, string> = {
@@ -47,7 +49,7 @@ export function SlackSettings({ returnTo }: { returnTo?: "setup" } = {}) {
   const [confirm, setConfirm] = useState(false);
   const q = useQuery({
     queryKey: ["slack", wsId],
-    queryFn: () => api<{ configured: boolean; connection: SlackConnection | null }>("/v1/channels/slack", { workspaceId: wsId }),
+    queryFn: () => api<{ configured: boolean; connection: SlackConnection | null; pending_erasure: PendingErasure[] }>("/v1/channels/slack", { workspaceId: wsId }),
     enabled: !!wsId && current?.role === "admin",
   });
 
@@ -115,9 +117,10 @@ export function SlackSettings({ returnTo }: { returnTo?: "setup" } = {}) {
               <span className="rounded-full border border-success px-2 py-px text-[12px] font-semibold text-success">Connected</span>
               <span className="text-[13px] text-muted">since {new Date(c.connected_at).toLocaleDateString()}</span>
             </div>
-            <div className="flex gap-2">
+            <div className="flex flex-wrap gap-2">
               {confirm ? (
                 <>
+                  <p className="m-0 basis-full text-[13px] text-muted">Tickzy stops receiving and sending Slack messages. What it received from Slack is erased after 30 days unless you connect this Slack workspace again.</p>
                   <button type="button" className={`${smallButton} !border-danger !text-danger`} disabled={busy} onClick={() => void disconnect()}>Confirm disconnect</button>
                   <button type="button" className={smallButton} onClick={() => setConfirm(false)}>Cancel</button>
                 </>
@@ -128,8 +131,56 @@ export function SlackSettings({ returnTo }: { returnTo?: "setup" } = {}) {
           </>
         )}
       </section>
+      {wsId && (q.data?.pending_erasure ?? []).map((p) => <PendingErasureNotice key={p.id} wsId={wsId} pending={p} reconnectable={!c} />)}
       {c && wsId && <ChannelsSection wsId={wsId} />}
     </div>
+  );
+}
+
+/**
+ * Data from a disconnected Slack workspace (ADR-044): when it will be erased, how to keep it (reconnect the same
+ * Slack workspace), and erasing it at once after confirmation.
+ */
+function PendingErasureNotice({ wsId, pending, reconnectable }: { wsId: string; pending: PendingErasure; reconnectable: boolean }) {
+  const qc = useQueryClient();
+  const [confirm, setConfirm] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const name = pending.team_name || "a disconnected Slack workspace";
+  const when = pending.erase_after ? new Date(pending.erase_after).toLocaleDateString(undefined, { year: "numeric", month: "long", day: "numeric" }) : null;
+  async function erase() {
+    setError(null);
+    setBusy(true);
+    try {
+      await api("/v1/channels/slack/erase", { method: "POST", workspaceId: wsId, body: { connection_id: pending.id } });
+      await qc.invalidateQueries({ queryKey: ["slack", wsId] });
+    } catch (err) {
+      setError(errorMessage(err));
+      setBusy(false);
+    }
+  }
+  const headingId = `erase-${pending.id}`;
+  return (
+    <section aria-labelledby={headingId} className={`${card} flex flex-col gap-3 !border-warn p-5`}>
+      <h3 id={headingId} className="m-0 text-[15px] font-semibold">Slack data from {name} will be erased</h3>
+      <p className="m-0 text-sm">
+        Slack was disconnected{pending.revoked_at ? ` on ${new Date(pending.revoked_at).toLocaleDateString()}` : ""}. {when ? <>On <strong>{when}</strong>, </> : "Soon, "}
+        Tickzy erases what it received from that Slack workspace: message text, the titles of issues opened from Slack, and the names and emails of people known only from Slack.
+        Issues, replies written in Tickzy and contacts known from email stay.
+      </p>
+      {reconnectable && <p className="m-0 text-[13px] text-muted">To keep it, connect the same Slack workspace again before then.</p>}
+      <div className="flex flex-wrap gap-2">
+        {confirm ? (
+          <>
+            <button type="button" className={`${smallButton} !border-danger !text-danger`} disabled={busy} onClick={() => void erase()}>Erase now — this cannot be undone</button>
+            <button type="button" className={smallButton} onClick={() => setConfirm(false)}>Cancel</button>
+          </>
+        ) : (
+          <button type="button" className={smallButton} onClick={() => setConfirm(true)}>Erase now…</button>
+        )}
+      </div>
+      {error && <p role="alert" className="m-0 text-sm text-danger">{error}</p>}
+    </section>
   );
 }
 

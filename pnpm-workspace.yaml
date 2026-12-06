@@ -19,3 +19,5 @@ auditConfig:
     - GHSA-ghv9-86vm-4v8m
     # Same package, Windows-only class, fix (7.1.0) and removal date (published 2026-12-03; founder decision 2026-12-04).
     - GHSA-m6qr-m48x-3xhh
+    # Same package, Windows-only class (via eslint), fix 7.1.1 published 2026-11-28 — same removal date (founder decision 2026-12-06).
+    - GHSA-w3gc-668g-rf8f

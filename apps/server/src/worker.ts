@@ -10,6 +10,7 @@ import type { Scanner } from "./lib/scanner.ts";
 import type { SlackApi } from "./lib/slack-api.ts";
 import type { Vault } from "./lib/vault.ts";
 import { purgeInboundEvents } from "./modules/ingest/processor.ts";
+import { runDueSlackErasures } from "./modules/slack/erasure.ts";
 
 export interface Worker {
   stop(): Promise<void>;
@@ -22,9 +23,12 @@ export async function startWorker(deps: { database: Database; queue: JobQueue; c
   await consumers.start();
   const relay = new OutboxRelay(deps.database.pool, deps.queue, consumers.subscriptions, { log: deps.log, ...(deps.pollMs ? { pollMs: deps.pollMs } : {}) });
   await relay.start();
-  // Retention of raw provider payloads (threat model §6.1): hourly, and once at start.
-  const purge = () => purgeInboundEvents(deps.database.db, deps.inboundRetentionDays ?? 30)
-    .catch((err: unknown) => deps.log("inbound retention purge failed", err));
+  // Retention of raw provider payloads (threat model §6.1) and Slack data of disconnected workspaces after
+  // 30 days (ADR-044): hourly, and once at start.
+  const purge = () => Promise.all([
+    purgeInboundEvents(deps.database.db, deps.inboundRetentionDays ?? 30).catch((err: unknown) => deps.log("inbound retention purge failed", err)),
+    runDueSlackErasures(deps.database.db).catch((err: unknown) => deps.log("slack data erasure failed", err)),
+  ]);
   void purge();
   const purgeTimer = setInterval(() => void purge(), 60 * 60 * 1000);
   purgeTimer.unref();

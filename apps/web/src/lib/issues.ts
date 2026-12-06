@@ -40,6 +40,8 @@ export interface MessageMeta {
   delivery_error?: string; delivered_at?: string;
   /** Remote images removed from a formatted email (tracking / IP leak, ADR-035). */
   images_blocked?: number;
+  /** ADR-044: the text came from a Slack workspace that was disconnected, and was erased. */
+  erased?: "slack_disconnected";
 }
 export interface TimelineEvent {
   kind: "event"; id: string; created_at: string;

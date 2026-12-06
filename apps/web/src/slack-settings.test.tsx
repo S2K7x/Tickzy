@@ -36,6 +36,24 @@ describe("Settings › Slack", () => {
     expect(calls.some((c) => c.method === "DELETE")).toBe(true);
   });
 
+  it("a disconnected Slack workspace shows when its data will be erased; Erase now needs a confirmation (ADR-044)", async () => {
+    vi.spyOn(window, "location", "get").mockReturnValue({ ...window.location, search: "" } as Location);
+    let pending = [{ id: "chc_OLD", team_name: "Acme Corp", revoked_at: "2026-12-01T10:00:00Z", erase_after: "2026-12-31T10:00:00Z" }];
+    const calls = mockApi({ ...session,
+      "GET /v1/channels/slack": () => ({ status: 200, body: { configured: true, connection: null, pending_erasure: pending } }),
+      "POST /v1/channels/slack/erase": () => { pending = []; return { status: 200, body: { messages: 3, issues: 1, contacts: 1, identities: 2, channels: 1, events: 0 } }; },
+    } as never);
+    await renderAt("/settings/slack");
+    const notice = await screen.findByRole("region", { name: "Slack data from Acme Corp will be erased" });
+    expect(notice.textContent).toContain(new Date("2026-12-31T10:00:00Z").toLocaleDateString(undefined, { year: "numeric", month: "long", day: "numeric" }));
+    expect(notice.textContent).toContain("connect the same Slack workspace again");
+    fireEvent.click(screen.getByRole("button", { name: "Erase now…" }));
+    expect(calls.some((c) => c.url === "/v1/channels/slack/erase")).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "Erase now — this cannot be undone" }));
+    await vi.waitFor(() => expect(screen.queryByRole("region", { name: /will be erased/ })).toBeNull());
+    expect(calls.find((c) => c.url === "/v1/channels/slack/erase")?.body).toEqual({ connection_id: "chc_OLD" });
+  });
+
   it("says so honestly when the server has no Slack app", async () => {
     mockApi({ ...session, "GET /v1/channels/slack": { status: 200, body: { configured: false, connection: null } } } as never);
     await renderAt("/settings/slack");
