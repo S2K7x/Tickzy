@@ -1,0 +1,421 @@
+import { describe, expect, it } from "vitest";
+import {
+  EMPTY_SLA_STATE, WEEKDAYS, achieveTimer, addBusinessMs, applySlaEvent, businessMsBetween, businessScheduleSchema, cancelTimer,
+  consumedAt, isFinished, isOpenAt, openIntervals, pauseTimer, recalendarTimer, remainingAt, replaySla, resumeTimer, settle,
+  startTimer, zonedTimeToInstant, type BusinessSchedule, type Calendar, type SlaEvent, type SlaPolicyTargets, type SlaTimer,
+} from "./sla.ts";
+
+const H = 3_600_000;
+const M = 60_000;
+const at = (iso: string): number => Date.parse(iso);
+const weekdays = (start: string, end: string): BusinessSchedule["weekly"] =>
+  Object.fromEntries(WEEKDAYS.map((d) => [d, d === "sat" || d === "sun" ? [] : [{ start, end }]])) as BusinessSchedule["weekly"];
+const sched = (timezone: string, start = "09:00", end = "17:00", overrides: BusinessSchedule["overrides"] = []): BusinessSchedule =>
+  businessScheduleSchema.parse({ timezone, weekly: weekdays(start, end), overrides });
+
+const london = sched("Europe/London");
+const newYork = sched("America/New_York");
+
+// Deterministic PRNG (mulberry32) for property tests: a failure prints its seed and is reproducible.
+function rng(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+const ZONES = ["UTC", "Europe/London", "America/New_York", "Asia/Kolkata", "Australia/Lord_Howe", "Pacific/Chatham", "America/Sao_Paulo", "Asia/Tokyo"];
+function randomSchedule(r: () => number): BusinessSchedule {
+  const hhmm = (min: number): string => (min >= 1440 ? "24:00" : `${String(Math.floor(min / 60)).padStart(2, "0")}:${String(min % 60).padStart(2, "0")}`);
+  const day = (): { start: string; end: string }[] => {
+    if (r() < 0.25) return [];
+    const out = [];
+    let cursor = Math.floor(r() * 10) * 60;
+    for (let n = 0; n < 1 + Math.floor(r() * 3) && cursor < 1380; n++) {
+      const s = cursor + Math.floor(r() * 4) * 30;
+      const e = Math.min(1440, s + 30 + Math.floor(r() * 16) * 30);
+      if (s >= e) break;
+      out.push({ start: hhmm(s), end: hhmm(e) });
+      cursor = e;
+    }
+    return out;
+  };
+  const weekly = Object.fromEntries(WEEKDAYS.map((d) => [d, day()])) as BusinessSchedule["weekly"];
+  if (WEEKDAYS.every((d) => weekly[d].length === 0)) weekly.mon = [{ start: "09:00", end: "17:00" }];
+  const overrides = r() < 0.5 ? [{ date: "2027-03-29", hours: [] }, { date: "2027-11-01", hours: [{ start: "10:00", end: "12:00" }] }] : [];
+  return businessScheduleSchema.parse({ timezone: ZONES[Math.floor(r() * ZONES.length)], weekly, overrides });
+}
+function randomCalendar(r: () => number): Calendar {
+  const n = Math.floor(r() * 3); // 0 = 24/7
+  return Array.from({ length: n }, () => randomSchedule(r));
+}
+const BASE = at("2027-01-01T00:00:00Z");
+const randomInstant = (r: () => number): number => BASE + Math.floor(r() * 365 * 24 * 60) * M + (r() < 0.2 ? Math.floor(r() * M) : 0);
+const RUNS = 150;
+function property(name: string, f: (r: () => number, seed: number) => void): void {
+  it(`property: ${name}`, () => {
+    for (let seed = 1; seed <= RUNS; seed++) {
+      try {
+        f(rng(seed), seed);
+      } catch (e) {
+        throw new Error(`seed ${seed}: ${(e as Error).message}`, { cause: e });
+      }
+    }
+  });
+}
+
+describe("schedule validation", () => {
+  it("accepts a normal schedule and rejects bad input", () => {
+    expect(() => sched("Europe/Berlin")).not.toThrow();
+    const ok = { timezone: "UTC", weekly: weekdays("09:00", "17:00"), overrides: [] };
+    const bad = (patch: object) => businessScheduleSchema.safeParse({ ...ok, ...patch }).success;
+    expect(bad({})).toBe(true);
+    expect(bad({ timezone: "Mars/Olympus" })).toBe(false);
+    expect(bad({ weekly: weekdays("17:00", "09:00") })).toBe(false); // overnight must be split at midnight
+    expect(bad({ weekly: weekdays("09:00", "24:00") })).toBe(true);
+    expect(bad({ weekly: weekdays("24:00", "24:00") })).toBe(false);
+    expect(bad({ weekly: weekdays("9:00", "17:00") })).toBe(false);
+    expect(bad({ weekly: Object.fromEntries(WEEKDAYS.map((d) => [d, []])) })).toBe(false); // never open
+    expect(bad({ weekly: { ...weekdays("09:00", "17:00"), holiday: [] } })).toBe(false); // strict
+    expect(bad({ overrides: [{ date: "2027-02-30", hours: [] }] })).toBe(false);
+    expect(bad({ overrides: [{ date: "2027-12-25", hours: [] }, { date: "2027-12-25", hours: [] }] })).toBe(false);
+    expect(bad({ overrides: [{ date: "2027-12-25", name: "Christmas", hours: [] }] })).toBe(true);
+  });
+});
+
+describe("time zones", () => {
+  it("maps wall-clock time to instants, including DST gaps and overlaps", () => {
+    expect(zonedTimeToInstant("UTC", 2027, 6, 1, 9 * 60)).toBe(at("2027-06-01T09:00:00Z"));
+    expect(zonedTimeToInstant("Europe/London", 2027, 7, 1, 9 * 60)).toBe(at("2027-07-01T08:00:00Z")); // BST
+    expect(zonedTimeToInstant("Asia/Kolkata", 2027, 1, 1, 9 * 60)).toBe(at("2027-01-01T03:30:00Z"));
+    // New York springs forward 2027-03-14 02:00 → 03:00: 02:30 does not exist → 03:30 EDT.
+    expect(zonedTimeToInstant("America/New_York", 2027, 3, 14, 150)).toBe(at("2027-03-14T07:30:00Z"));
+    // Falls back 2027-11-07 02:00 → 01:00: 01:30 happens twice → the first (EDT).
+    expect(zonedTimeToInstant("America/New_York", 2027, 11, 7, 90)).toBe(at("2027-11-07T05:30:00Z"));
+    expect(zonedTimeToInstant("America/New_York", 2027, 11, 7, 24 * 60)).toBe(at("2027-11-08T05:00:00Z")); // 24:00 = next midnight
+    // East of UTC: London springs forward 2027-03-28 01:00 GMT → 02:00 BST, falls back 2027-10-31 02:00 BST → 01:00 GMT.
+    expect(zonedTimeToInstant("Europe/London", 2027, 3, 28, 90)).toBe(at("2027-03-28T01:30:00Z")); // 01:30 skipped → 02:30 BST
+    expect(zonedTimeToInstant("Europe/London", 2027, 10, 31, 90)).toBe(at("2027-10-31T00:30:00Z")); // first 01:30 (BST)
+    expect(zonedTimeToInstant("Europe/Berlin", 2027, 10, 31, 150)).toBe(at("2027-10-31T00:30:00Z")); // first 02:30 (CEST)
+    expect(zonedTimeToInstant("Australia/Lord_Howe", 2027, 4, 4, 105)).toBe(at("2027-04-03T14:45:00Z")); // 30-minute shift, first 01:45
+  });
+
+  it("counts a 24-hour day as 23 h / 25 h on DST changes", () => {
+    const allDay = businessScheduleSchema.parse({ timezone: "America/New_York", weekly: Object.fromEntries(WEEKDAYS.map((d) => [d, [{ start: "00:00", end: "24:00" }]])), overrides: [] });
+    expect(businessMsBetween([allDay], at("2027-03-14T05:00:00Z"), at("2027-03-15T04:00:00Z"))).toBe(23 * H);
+    expect(businessMsBetween([allDay], at("2027-03-14T04:00:00Z"), at("2027-03-15T04:00:00Z"))).toBe(24 * H); // continuous 24/7
+    const sunday = businessScheduleSchema.parse({ timezone: "America/New_York", weekly: { ...Object.fromEntries(WEEKDAYS.map((d) => [d, []])), sun: [{ start: "00:00", end: "24:00" }] }, overrides: [] });
+    expect(businessMsBetween([sunday], at("2027-11-06T00:00:00Z"), at("2027-11-09T00:00:00Z"))).toBe(25 * H);
+  });
+});
+
+describe("time-zone properties", () => {
+  property("wall clock → instant round-trips (to the first occurrence of a repeated time)", (r) => {
+    const tz = ZONES[Math.floor(r() * ZONES.length)]!;
+    // Bias towards DST transition days.
+    const t = r() < 0.5 ? Math.floor(randomInstant(r) / M) * M : at(["2027-03-14T06:00:00Z", "2027-03-28T00:30:00Z", "2027-04-03T14:00:00Z", "2027-10-31T00:00:00Z", "2027-11-07T05:00:00Z", "2027-09-25T13:00:00Z"][Math.floor(r() * 6)]!) + Math.floor(r() * 240) * M;
+    const p = Object.fromEntries(new Intl.DateTimeFormat("en-US", { timeZone: tz, hourCycle: "h23", year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric" })
+      .formatToParts(t).filter((x) => x.type !== "literal").map((x) => [x.type, Number(x.value)]));
+    const back = zonedTimeToInstant(tz, p.year!, p.month!, p.day!, p.hour! * 60 + p.minute!);
+    expect(back).toBeLessThanOrEqual(t);
+    expect(t - back === 0 || t - back === 30 * M || t - back === H).toBe(true); // equal, or the earlier of two occurrences
+  });
+});
+
+describe("business time", () => {
+  it("counts 9–17 weekdays in the schedule's zone", () => {
+    // Fri 2027-01-08 16:00 London → Mon 10:00: 1 h Friday + 1 h Monday.
+    expect(businessMsBetween([london], at("2027-01-08T16:00:00Z"), at("2027-01-11T10:00:00Z"))).toBe(2 * H);
+    // Same wall-clock window in New York is 5 h later in UTC.
+    expect(businessMsBetween([newYork], at("2027-01-08T21:00:00Z"), at("2027-01-11T15:00:00Z"))).toBe(2 * H);
+    expect(isOpenAt([london], at("2027-01-11T09:00:00Z"))).toBe(true);
+    expect(isOpenAt([london], at("2027-01-11T17:00:00Z"))).toBe(false);
+  });
+
+  it("finds deadlines across nights and weekends", () => {
+    // 4 business hours from Fri 15:00 London → Mon 11:00.
+    expect(addBusinessMs([london], at("2027-01-08T15:00:00Z"), 4 * H)).toBe(at("2027-01-11T11:00:00Z"));
+    // Starting while closed: the clock starts at opening.
+    expect(addBusinessMs([london], at("2027-01-09T12:00:00Z"), 30 * M)).toBe(at("2027-01-11T09:30:00Z"));
+    expect(addBusinessMs([], at("2027-01-09T12:00:00Z"), 30 * M)).toBe(at("2027-01-09T12:30:00Z")); // 24/7
+  });
+
+  it("closes on holidays and uses special hours on overrides", () => {
+    const withHoliday = sched("Europe/London", "09:00", "17:00", [{ date: "2027-01-11", name: "Closed", hours: [] }, { date: "2027-01-12", hours: [{ start: "12:00", end: "14:00" }] }]);
+    expect(businessMsBetween([withHoliday], at("2027-01-11T00:00:00Z"), at("2027-01-12T00:00:00Z"))).toBe(0);
+    expect(businessMsBetween([withHoliday], at("2027-01-12T00:00:00Z"), at("2027-01-13T00:00:00Z"))).toBe(2 * H);
+    // A Saturday override opens a normally closed day.
+    const saturday = sched("Europe/London", "09:00", "17:00", [{ date: "2027-01-09", hours: [{ start: "10:00", end: "11:00" }] }]);
+    expect(addBusinessMs([saturday], at("2027-01-08T16:30:00Z"), H)).toBe(at("2027-01-09T10:30:00Z"));
+  });
+
+  it("counts while ANY schedule is open (London + New York)", () => {
+    // Mon 2027-01-11: London 09–17Z, New York 14–22Z → union 09–22Z = 13 h.
+    expect(businessMsBetween([london, newYork], at("2027-01-11T00:00:00Z"), at("2027-01-12T00:00:00Z"))).toBe(13 * H);
+    expect(openIntervals([london, newYork], at("2027-01-11T00:00:00Z"), at("2027-01-12T00:00:00Z"))).toEqual([[at("2027-01-11T09:00:00Z"), at("2027-01-11T22:00:00Z")]]);
+    const split = businessScheduleSchema.parse({ timezone: "UTC", weekly: { ...weekdays("09:00", "12:00"), mon: [{ start: "09:00", end: "12:00" }, { start: "12:00", end: "17:00" }] }, overrides: [] });
+    expect(openIntervals([split], at("2027-01-11T00:00:00Z"), at("2027-01-12T00:00:00Z"))).toEqual([[at("2027-01-11T09:00:00Z"), at("2027-01-11T17:00:00Z")]]); // adjacent hours merge
+    // London is on holiday: only New York counts.
+    const londonHoliday = sched("Europe/London", "09:00", "17:00", [{ date: "2027-01-11", hours: [] }]);
+    expect(businessMsBetween([londonHoliday, newYork], at("2027-01-11T00:00:00Z"), at("2027-01-12T00:00:00Z"))).toBe(8 * H);
+  });
+
+  it("returns null when no open time exists within the horizon", () => {
+    const yearOff = sched("UTC", "09:00", "17:00", Array.from({ length: 450 }, (_, i) => ({ date: new Date(BASE + i * 86_400_000).toISOString().slice(0, 10), hours: [] })));
+    expect(addBusinessMs([yearOff], BASE, H)).toBeNull();
+    expect(startTimer("resolution", H, BASE, [yearOff]).dueAt).toBeNull();
+  });
+});
+
+describe("business time properties", () => {
+  property("additive: t(a,c) = t(a,b) + t(b,c)", (r) => {
+    const cal = randomCalendar(r);
+    const [a, b, c] = [randomInstant(r), randomInstant(r), randomInstant(r)].sort((x, y) => x - y) as [number, number, number];
+    expect(businessMsBetween(cal, a, c)).toBe(businessMsBetween(cal, a, b) + businessMsBetween(cal, b, c));
+  });
+
+  property("bounded by wall time; 24/7 equals wall time", (r) => {
+    const cal = randomCalendar(r);
+    const a = randomInstant(r);
+    const b = a + Math.floor(r() * 30 * 24 * 60) * M;
+    const t = businessMsBetween(cal, a, b);
+    expect(t).toBeGreaterThanOrEqual(0);
+    expect(t).toBeLessThanOrEqual(b - a);
+    expect(businessMsBetween([], a, b)).toBe(b - a);
+  });
+
+  property("deadline is exact and earliest: t(from, due) = ms and t(from, due-1) < ms", (r) => {
+    const cal = randomCalendar(r);
+    const from = randomInstant(r);
+    const ms = (1 + Math.floor(r() * 3 * 24 * 60)) * M;
+    const due = addBusinessMs(cal, from, ms);
+    expect(due).not.toBeNull();
+    expect(businessMsBetween(cal, from, due!)).toBe(ms);
+    expect(businessMsBetween(cal, from, due! - 1)).toBeLessThan(ms);
+    expect(isOpenAt(cal, due! - 1)).toBe(true);
+  });
+
+  property("deadlines are monotonic in the amount", (r) => {
+    const cal = randomCalendar(r);
+    const from = randomInstant(r);
+    const a = (1 + Math.floor(r() * 2000)) * M;
+    const b = a + Math.floor(r() * 2000) * M;
+    expect(addBusinessMs(cal, from, a)!).toBeLessThanOrEqual(addBusinessMs(cal, from, b)!);
+  });
+
+  property("any-open: union ≥ each schedule, ≤ their sum", (r) => {
+    const s1 = randomSchedule(r);
+    const s2 = randomSchedule(r);
+    const a = randomInstant(r);
+    const b = a + Math.floor(r() * 14 * 24 * 60) * M;
+    const u = businessMsBetween([s1, s2], a, b);
+    const t1 = businessMsBetween([s1], a, b);
+    const t2 = businessMsBetween([s2], a, b);
+    expect(u).toBeGreaterThanOrEqual(Math.max(t1, t2));
+    expect(u).toBeLessThanOrEqual(t1 + t2);
+    expect(businessMsBetween([s1, s1], a, b)).toBe(t1);
+  });
+
+  property("open intervals are sorted, disjoint and inside the window", (r) => {
+    const cal = randomCalendar(r);
+    const a = randomInstant(r);
+    const b = a + Math.floor(r() * 10 * 24 * 60) * M;
+    let prev = a;
+    for (const [s, e] of openIntervals(cal, a, b)) {
+      expect(s).toBeGreaterThanOrEqual(prev);
+      expect(e).toBeGreaterThan(s);
+      expect(e).toBeLessThanOrEqual(b);
+      prev = e;
+    }
+  });
+});
+
+describe("timers", () => {
+  const cal = [london];
+  const mon9 = at("2027-01-11T09:00:00Z");
+
+  it("runs, breaches at the deadline, and stays breached", () => {
+    const t = startTimer("first_response", 2 * H, mon9, cal);
+    expect(t.dueAt).toBe(mon9 + 2 * H);
+    expect(remainingAt(t, mon9 + 30 * M, cal)).toBe(90 * M);
+    expect(settle(t, mon9 + 2 * H - 1).state).toBe("running");
+    const b = settle(t, mon9 + 2 * H);
+    expect(b).toMatchObject({ state: "breached", finishedAt: mon9 + 2 * H, consumedMs: 2 * H });
+    // A reply after the deadline does not turn a breach into an achievement.
+    expect(achieveTimer(t, mon9 + 3 * H, cal).state).toBe("breached");
+    expect(achieveTimer(b, mon9 + 3 * H, cal)).toBe(b);
+  });
+
+  it("achieves before the deadline and records consumed business time", () => {
+    // Started Fri 16:00, answered Mon 09:30: 1.5 business hours, not 65.5 wall hours.
+    const t = startTimer("first_response", 4 * H, at("2027-01-08T16:00:00Z"), cal);
+    const a = achieveTimer(t, at("2027-01-11T09:30:00Z"), cal);
+    expect(a).toMatchObject({ state: "achieved", consumedMs: 90 * M, finishedAt: at("2027-01-11T09:30:00Z"), dueAt: null });
+  });
+
+  it("pauses with the exact remaining time and resumes with a new deadline", () => {
+    const t = startTimer("resolution", 8 * H, mon9, cal);
+    const p = pauseTimer(t, mon9 + 3 * H, cal); // 12:00
+    expect(p).toMatchObject({ state: "paused", consumedMs: 3 * H, dueAt: null });
+    expect(remainingAt(p, mon9 + 100 * H, cal)).toBe(5 * H); // frozen while paused
+    expect(settle(p, mon9 + 1000 * H)).toBe(p); // a paused timer cannot breach
+    const r = resumeTimer(p, at("2027-01-12T15:00:00Z"), cal); // Tue 15:00: 2 h today + 3 h Wed
+    expect(r).toMatchObject({ state: "running", dueAt: at("2027-01-13T12:00:00Z") });
+    expect(resumeTimer(r, at("2027-01-12T16:00:00Z"), cal)).toBe(r); // resuming a running timer does nothing
+  });
+
+  it("keeps consumed time and moves the deadline when hours change", () => {
+    const t = startTimer("resolution", 8 * H, mon9, cal); // due Mon 17:00
+    const later = sched("Europe/London", "09:00", "13:00"); // shortened to 09–13 at 11:00
+    const c = recalendarTimer(t, mon9 + 2 * H, cal, [later]);
+    expect(consumedAt(c, mon9 + 2 * H, [later])).toBe(2 * H);
+    expect(c.consumedMs).toBe(2 * H);
+    // 6 h left under 09–13: 2 h Mon (11–13) + 4 h Tue → Tue 13:00.
+    expect(c.dueAt).toBe(at("2027-01-12T13:00:00Z"));
+    // Paused and finished timers keep their state; a paused one picks up the new hours on resume.
+    const paused = pauseTimer(t, mon9 + H, cal);
+    expect(recalendarTimer(paused, mon9 + 2 * H, cal, [later])).toEqual(paused);
+    const done = cancelTimer(t, mon9 + H, cal);
+    expect(recalendarTimer(done, mon9 + 2 * H, cal, [later])).toBe(done);
+  });
+
+  it("a deadline already passed when hours change is a breach under the old hours", () => {
+    const t = startTimer("first_response", H, mon9, cal);
+    const c = recalendarTimer(t, mon9 + 2 * H, cal, [sched("Europe/London", "09:00", "24:00")]);
+    expect(c).toMatchObject({ state: "breached", finishedAt: mon9 + H });
+  });
+});
+
+describe("timer properties", () => {
+  property("consumed never decreases and never exceeds the target; finished timers are final", (r) => {
+    let c = randomCalendar(r);
+    let now = randomInstant(r);
+    let t: SlaTimer = startTimer("resolution", (1 + Math.floor(r() * 3000)) * M, now, c);
+    let last = 0;
+    let finished: SlaTimer | null = null;
+    for (let step = 0; step < 12; step++) {
+      now += Math.floor(r() * 3000) * M;
+      const op = r();
+      if (op < 0.25) t = pauseTimer(t, now, c);
+      else if (op < 0.5) t = resumeTimer(t, now, c);
+      else if (op < 0.65) {
+        const next = randomCalendar(r);
+        t = recalendarTimer(t, now, c, next);
+        c = next;
+      } else if (op < 0.72) t = achieveTimer(t, now, c);
+      else if (op < 0.76) t = cancelTimer(t, now, c);
+      else t = settle(t, now);
+      const consumed = consumedAt(t, now, c);
+      expect(consumed).toBeGreaterThanOrEqual(last);
+      expect(consumed).toBeLessThanOrEqual(t.targetMs);
+      last = consumed;
+      if (finished) expect(t).toEqual(finished);
+      else if (isFinished(t)) finished = t;
+      if (t.state === "running" && t.dueAt !== null) {
+        expect(businessMsBetween(c, t.resumedAt!, t.dueAt)).toBe(t.targetMs - t.consumedMs); // remaining follows current hours
+      }
+    }
+  });
+});
+
+describe("issue reducer", () => {
+  const cal = [london];
+  const policy: SlaPolicyTargets = {
+    targets: { first_response: { minutes: 60, calendar: cal }, next_response: { minutes: 120, calendar: cal }, follow_up: { minutes: 240, calendar: cal }, resolution: { minutes: 8 * 60, calendar: cal } },
+    pauseResolutionIn: ["waiting_on_customer"],
+  };
+  const t0 = at("2027-01-11T09:00:00Z");
+  const ev = (minutes: number, e: Omit<SlaEvent, "at"> & Record<string, unknown>): SlaEvent => ({ ...e, at: t0 + minutes * M }) as SlaEvent;
+  const summary = (s: { timers: SlaTimer[] }) => s.timers.map((t) => `${t.metric}:${t.state}`);
+
+  it("first response, waiting on customer pauses resolution, next response, resolve", () => {
+    const s = replaySla([
+      ev(0, { type: "issue_created", status: "triage" }),
+      ev(30, { type: "team_reply" }),
+      ev(30, { type: "status_changed", from: "triage", to: "waiting_on_customer" }),
+      ev(90, { type: "customer_message" }),
+      ev(90, { type: "status_changed", from: "waiting_on_customer", to: "waiting_on_us" }),
+      ev(100, { type: "customer_message" }), // second message: still one next_response
+      ev(150, { type: "team_reply" }),
+      ev(200, { type: "status_changed", from: "waiting_on_us", to: "resolved" }),
+    ], policy);
+    expect(summary(s)).toEqual(["first_response:achieved", "resolution:achieved", "next_response:achieved"]);
+    const [first, resolution, next] = s.timers as [SlaTimer, SlaTimer, SlaTimer];
+    expect(first.consumedMs).toBe(30 * M);
+    expect(next.consumedMs).toBe(60 * M);
+    expect(resolution.consumedMs).toBe((30 + 110) * M); // 30 min, paused 60 min, then 110 min
+  });
+
+  it("customer messages before any team reply do not start next_response", () => {
+    const s = replaySla([ev(0, { type: "issue_created", status: "triage" }), ev(10, { type: "customer_message" })], policy);
+    expect(summary(s)).toEqual(["first_response:running", "resolution:running"]);
+    const noFirst = replaySla([ev(0, { type: "issue_created", status: "triage" }), ev(10, { type: "customer_message" })], { ...policy, targets: { next_response: policy.targets.next_response! } });
+    expect(noFirst.timers).toEqual([]);
+  });
+
+  it("breaches a missed first response and keeps it breached after the reply", () => {
+    const s = replaySla([ev(0, { type: "issue_created", status: "triage" }), ev(90, { type: "team_reply" })], { ...policy, targets: { first_response: policy.targets.first_response! } });
+    expect(s.timers[0]).toMatchObject({ state: "breached", finishedAt: t0 + 60 * M });
+  });
+
+  it("follow-up runs while blocked and restarts after each update", () => {
+    const s = replaySla([
+      ev(0, { type: "issue_created", status: "triage" }),
+      ev(10, { type: "team_reply" }),
+      ev(10, { type: "status_changed", from: "triage", to: "blocked" }),
+      ev(100, { type: "team_reply" }), // update while blocked: achieved, new one starts
+      ev(200, { type: "customer_message" }), // customer speaks: follow_up canceled, next_response starts
+      ev(220, { type: "team_reply" }),
+      ev(300, { type: "status_changed", from: "blocked", to: "waiting_on_us" }), // leaving blocked cancels
+    ], policy);
+    expect(summary(s)).toEqual(["first_response:achieved", "resolution:running", "follow_up:achieved", "follow_up:canceled", "next_response:achieved", "follow_up:canceled"]);
+    expect(s.status).toBe("waiting_on_us");
+  });
+
+  it("resolving cancels open response targets; ignoring cancels everything; finished targets survive reopen", () => {
+    const resolved = replaySla([ev(0, { type: "issue_created", status: "triage" }), ev(5, { type: "status_changed", from: "triage", to: "resolved" })], policy);
+    expect(summary(resolved)).toEqual(["first_response:canceled", "resolution:achieved"]);
+    const reopened = applySlaEvent(resolved, ev(50, { type: "status_changed", from: "resolved", to: "waiting_on_us" }), policy);
+    expect(summary(reopened)).toEqual(summary(resolved));
+    const ignored = replaySla([ev(0, { type: "issue_created", status: "triage" }), ev(5, { type: "status_changed", from: "triage", to: "ignored" })], policy);
+    expect(summary(ignored)).toEqual(["first_response:canceled", "resolution:canceled"]);
+    expect(replaySla([ev(0, { type: "issue_created", status: "ignored" })], policy)).toEqual({ ...EMPTY_SLA_STATE, status: "ignored" });
+  });
+
+  it("an issue created while waiting on the customer starts with resolution paused", () => {
+    const s = replaySla([ev(0, { type: "issue_created", status: "waiting_on_customer" })], policy);
+    expect(summary(s)).toEqual(["first_response:running", "resolution:paused"]);
+  });
+
+  property("reducer: at most one unfinished timer per metric; finished timers never change", (r) => {
+    const statuses = ["triage", "waiting_on_us", "waiting_on_customer", "blocked", "resolved", "closed", "ignored"] as const;
+    const pol: SlaPolicyTargets = { targets: { ...policy.targets, resolution: { minutes: 600, calendar: randomCalendar(r) } }, pauseResolutionIn: r() < 0.5 ? ["waiting_on_customer", "blocked"] : [] };
+    let status: (typeof statuses)[number] = "triage";
+    let now = randomInstant(r);
+    let s = applySlaEvent(EMPTY_SLA_STATE, { type: "issue_created", at: now, status }, pol);
+    for (let i = 0; i < 25; i++) {
+      now += Math.floor(r() * 600) * M;
+      const x = r();
+      let e: SlaEvent;
+      if (x < 0.35) e = { type: "customer_message", at: now };
+      else if (x < 0.7) e = { type: "team_reply", at: now };
+      else {
+        const to = statuses[Math.floor(r() * statuses.length)]!;
+        e = { type: "status_changed", at: now, from: status, to };
+        status = to;
+      }
+      const next = applySlaEvent(s, e, pol);
+      s.timers.forEach((t, j) => { if (isFinished(t)) expect(next.timers[j]).toEqual(t); });
+      expect(next.timers.length).toBeGreaterThanOrEqual(s.timers.length);
+      for (const m of ["first_response", "next_response", "follow_up", "resolution"] as const) {
+        expect(next.timers.filter((t) => t.metric === m && !isFinished(t)).length).toBeLessThanOrEqual(1);
+      }
+      expect(next.timers.filter((t) => t.metric === "first_response").length).toBeLessThanOrEqual(1);
+      expect(next.timers.filter((t) => t.metric === "resolution").length).toBeLessThanOrEqual(1);
+      s = next;
+    }
+  });
+});

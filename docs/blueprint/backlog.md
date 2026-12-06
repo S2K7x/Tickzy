@@ -75,7 +75,7 @@
 | T-310 🟡 | P0 | S | T-310a | Slack Marketplace submission package (scopes justification, privacy, security answers) — draft in `docs/operations/slack-marketplace.md`; submission waits on its open items (legal review, privacy/terms pages, support contact, KMS, hosting/backup answers) | doc ready; security: threat-model §6.4 (provenance, retention, deletion on uninstall; Slack ToS legal review before Slack GA) | — |
 
 ### M4 · SLA, routing, analytics (Epics E8, E9)
-| T-401 | P0 | L | T-202 | SLA engine pure functions (schedules, holidays, pause, multi-schedule) | ADR-011 semantics | property-based tests |
+| T-401 | P0 | L | T-202 | SLA engine pure functions (schedules, holidays, pause, multi-schedule) | ADR-011 semantics (detailed in ADR-045) | property-based tests ✅ done 2026-12-06 (`@tickzy/shared/sla`, 28 tests incl. 9 seeded properties) |
 | T-402 | P0 | M | T-401,T-009 | SLA persistence, recompute on events, scanner job, notifications | FR-5.4 | integration with fake clock |
 | T-403 | P0 | M | T-402 | SLA & business-hours settings UI + preview | UX S10 | component tests |
 | T-404 | P0 | M | T-204 | Teams & round-robin assignment; built-in automations (auto-assign, auto-close 7d) | FR-3.4, FR-6 MVP | integration |

@@ -23,6 +23,10 @@
     "./message-ast": {
       "types": "./src/message-ast.ts",
       "default": "./src/message-ast.ts"
+    },
+    "./sla": {
+      "types": "./src/sla.ts",
+      "default": "./src/sla.ts"
     }
   },
   "scripts": {

@@ -1,0 +1,362 @@
+import { z } from "zod";
+import type { StatusCategory } from "./lifecycle.ts";
+
+/**
+ * SLA engine (T-401, ADR-011, ADR-045) — pure functions, no clock, no I/O. Instants are epoch milliseconds.
+ *
+ *  1. Business calendars: a schedule is a time zone, weekly opening hours and dated overrides (holidays). A target may
+ *     use several schedules; time counts while ANY of them is open. No schedule = calendar time (24/7).
+ *  2. Timers: the amount of time is fixed when the clock starts; the calendar decides when it runs; time already
+ *     counted stays counted; the remaining time follows the CURRENT hours (editing hours moves running deadlines);
+ *     finished timers (achieved, breached, canceled) are final.
+ *  3. The issue reducer: which events start, pause, achieve or cancel the four targets.
+ */
+
+// ── Schedules ────────────────────────────────────────────────────────────────────────────────────────────────────
+export const WEEKDAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"] as const;
+export type Weekday = (typeof WEEKDAYS)[number];
+
+const TIME = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
+const toMinutes = (t: string): number => (t === "24:00" ? 1440 : Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5)));
+
+export const openingIntervalSchema = z.object({
+  start: z.string().regex(TIME, "HH:MM"),
+  end: z.string().regex(TIME, "HH:MM").or(z.literal("24:00")),
+}).strict().refine((i) => toMinutes(i.start) < toMinutes(i.end), { message: "start must be before end (split overnight hours at midnight)" });
+export type OpeningInterval = z.infer<typeof openingIntervalSchema>;
+
+const dayHours = z.array(openingIntervalSchema).max(8);
+
+function isValidTimeZone(tz: string): boolean {
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: tz });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+const DATE = /^\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])$/;
+const isRealDate = (d: string): boolean => {
+  const [y, m, day] = d.split("-").map(Number) as [number, number, number];
+  const t = new Date(Date.UTC(y, m - 1, day));
+  return t.getUTCFullYear() === y && t.getUTCMonth() === m - 1 && t.getUTCDate() === day;
+};
+
+export const businessScheduleSchema = z.object({
+  timezone: z.string().min(1).max(64).refine(isValidTimeZone, "unknown time zone"),
+  weekly: z.object(Object.fromEntries(WEEKDAYS.map((d) => [d, dayHours])) as Record<Weekday, typeof dayHours>).strict(),
+  /** Dated overrides in the schedule's time zone: `hours: []` = closed all day (a holiday), otherwise special hours. */
+  overrides: z.array(z.object({
+    date: z.string().regex(DATE).refine(isRealDate, "not a real date"),
+    name: z.string().max(100).optional(),
+    hours: dayHours,
+  }).strict()).max(500).refine((o) => new Set(o.map((x) => x.date)).size === o.length, "one override per date"),
+}).strict().refine((s) => WEEKDAYS.some((d) => s.weekly[d].length > 0), "open at least one hour a week");
+export type BusinessSchedule = z.infer<typeof businessScheduleSchema>;
+
+/** A target's calendar: the schedules it counts in (any open). Empty = 24/7. */
+export type Calendar = readonly BusinessSchedule[];
+
+// ── Time-zone arithmetic (Intl only; no tz database of our own) ────────────────────────────────────────────────
+const formatters = new Map<string, Intl.DateTimeFormat>();
+function formatter(tz: string): Intl.DateTimeFormat {
+  let f = formatters.get(tz);
+  if (!f) {
+    f = new Intl.DateTimeFormat("en-US", { timeZone: tz, hourCycle: "h23", year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric", second: "numeric" });
+    formatters.set(tz, f);
+  }
+  return f;
+}
+
+interface LocalParts { y: number; m: number; d: number; h: number; min: number; s: number }
+function localParts(tz: string, at: number): LocalParts {
+  const p: Record<string, number> = {};
+  for (const part of formatter(tz).formatToParts(at)) if (part.type !== "literal") p[part.type] = Number(part.value);
+  return { y: p.year!, m: p.month!, d: p.day!, h: p.hour!, min: p.minute!, s: p.second! };
+}
+
+/** UTC offset (ms) of `tz` at instant `at`. */
+function offsetAt(tz: string, at: number): number {
+  const p = localParts(tz, at);
+  return Date.UTC(p.y, p.m - 1, p.d, p.h, p.min, p.s) - Math.floor(at / 1000) * 1000;
+}
+
+/**
+ * The instant at which the wall clock in `tz` shows (y, m, d) + `minutes`. A time skipped by a DST jump maps to the
+ * same distance after the jump (02:30 on a spring-forward night → 03:30); a repeated time maps to its first occurrence.
+ */
+export function zonedTimeToInstant(tz: string, y: number, m: number, d: number, minutes: number): number {
+  const local = Date.UTC(y, m - 1, d) + minutes * 60_000;
+  // The offsets in force a day before and a day after (at most one transition lies between them).
+  const before = offsetAt(tz, local - DAY_MS);
+  const after = offsetAt(tz, local + DAY_MS);
+  const valid = [local - before, local - after].filter((t, i) => offsetAt(tz, t) === (i === 0 ? before : after));
+  // Repeated time: both valid → the first occurrence. Skipped time: neither → shift by the pre-jump offset.
+  return valid.length ? Math.min(...valid) : local - before;
+}
+
+// ── Open intervals ──────────────────────────────────────────────────────────────────────────────────────────────
+export type Interval = readonly [start: number, end: number];
+
+function mergeSorted(intervals: Interval[]): Interval[] {
+  intervals.sort((a, b) => a[0] - b[0]);
+  const out: [number, number][] = [];
+  for (const [s, e] of intervals) {
+    if (e <= s) continue;
+    const last = out[out.length - 1];
+    if (last && s <= last[1]) last[1] = Math.max(last[1], e);
+    else out.push([s, e]);
+  }
+  return out;
+}
+
+const DAY_MS = 86_400_000;
+
+/** One schedule's open intervals clipped to [from, to), sorted and merged. */
+export function scheduleIntervals(schedule: BusinessSchedule, from: number, to: number): Interval[] {
+  if (to <= from) return [];
+  const overrides = new Map(schedule.overrides.map((o) => [o.date, o.hours]));
+  const first = localParts(schedule.timezone, from);
+  const last = localParts(schedule.timezone, to);
+  // Opening hours never cross local midnight, so the local dates of `from` and `to` bound the days to scan.
+  const startDay = Date.UTC(first.y, first.m - 1, first.d);
+  const endDay = Date.UTC(last.y, last.m - 1, last.d);
+  const out: Interval[] = [];
+  for (let day = startDay; day <= endDay; day += DAY_MS) {
+    const date = new Date(day);
+    const y = date.getUTCFullYear(), m = date.getUTCMonth() + 1, d = date.getUTCDate();
+    const key = `${y}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+    const hours = overrides.get(key) ?? schedule.weekly[WEEKDAYS[(date.getUTCDay() + 6) % 7]!];
+    for (const h of hours) {
+      const s = Math.max(from, zonedTimeToInstant(schedule.timezone, y, m, d, toMinutes(h.start)));
+      const e = Math.min(to, zonedTimeToInstant(schedule.timezone, y, m, d, toMinutes(h.end)));
+      if (s < e) out.push([s, e]);
+    }
+  }
+  return mergeSorted(out);
+}
+
+/** The calendar's open intervals in [from, to): the union of its schedules (any open); 24/7 when it has none. */
+export function openIntervals(calendar: Calendar, from: number, to: number): Interval[] {
+  if (to <= from) return [];
+  if (calendar.length === 0) return [[from, to]];
+  return mergeSorted(calendar.flatMap((s) => scheduleIntervals(s, from, to)));
+}
+
+/** Business time (ms) between two instants; 0 when `to <= from`. */
+export function businessMsBetween(calendar: Calendar, from: number, to: number): number {
+  return openIntervals(calendar, from, to).reduce((sum, [s, e]) => sum + (e - s), 0);
+}
+
+/** How far ahead a deadline is searched for. A calendar with no open time in this window never breaches. */
+export const SLA_HORIZON_DAYS = 400;
+
+/** The earliest instant at which `ms` of business time has elapsed since `from` (null if not within the horizon). */
+export function addBusinessMs(calendar: Calendar, from: number, ms: number): number | null {
+  if (ms <= 0) return from;
+  if (calendar.length === 0) return from + ms;
+  let left = ms;
+  const horizon = from + SLA_HORIZON_DAYS * DAY_MS;
+  for (let start = from; start < horizon; start += 14 * DAY_MS) {
+    const end = Math.min(horizon, start + 14 * DAY_MS);
+    for (const [s, e] of openIntervals(calendar, start, end)) {
+      if (e - s >= left) return s + left;
+      left -= e - s;
+    }
+  }
+  return null;
+}
+
+/** Whether the calendar is open at `at`. */
+export const isOpenAt = (calendar: Calendar, at: number): boolean => businessMsBetween(calendar, at, at + 1) === 1;
+
+// ── Timers ──────────────────────────────────────────────────────────────────────────────────────────────────────
+export const SLA_METRICS = ["first_response", "next_response", "follow_up", "resolution"] as const;
+export type SlaMetric = (typeof SLA_METRICS)[number];
+export const SLA_STATES = ["running", "paused", "achieved", "breached", "canceled"] as const;
+export type SlaState = (typeof SLA_STATES)[number];
+
+export interface SlaTimer {
+  metric: SlaMetric;
+  state: SlaState;
+  /** The amount of business time allowed, fixed when the clock starts. */
+  targetMs: number;
+  startedAt: number;
+  /** Business time counted up to `resumedAt` (running) or in total (paused/finished). Never decreases. */
+  consumedMs: number;
+  /** Running: when the current running stretch began (counting from here uses the current calendar). */
+  resumedAt: number | null;
+  /** Running: the deadline under the current calendar (null: the calendar never opens within the horizon). */
+  dueAt: number | null;
+  finishedAt: number | null;
+}
+
+export const isFinished = (t: SlaTimer): boolean => t.state === "achieved" || t.state === "breached" || t.state === "canceled";
+
+export function startTimer(metric: SlaMetric, targetMs: number, at: number, calendar: Calendar): SlaTimer {
+  return { metric, state: "running", targetMs, startedAt: at, consumedMs: 0, resumedAt: at, dueAt: addBusinessMs(calendar, at, targetMs), finishedAt: null };
+}
+
+/** A running timer whose deadline is at or before `at` becomes breached (finishing at the deadline). Idempotent. */
+export function settle(t: SlaTimer, at: number): SlaTimer {
+  if (t.state !== "running" || t.dueAt === null || at < t.dueAt) return t;
+  return { ...t, state: "breached", consumedMs: t.targetMs, resumedAt: null, dueAt: null, finishedAt: t.dueAt };
+}
+
+/** Business time consumed by `at` (including the current running stretch, counted in `calendar`). */
+export function consumedAt(t: SlaTimer, at: number, calendar: Calendar): number {
+  const s = settle(t, at);
+  if (s.state !== "running" || s.resumedAt === null) return s.consumedMs;
+  return s.consumedMs + businessMsBetween(calendar, s.resumedAt, Math.max(at, s.resumedAt));
+}
+
+/** Business time left at `at` (0 once breached; frozen while paused). */
+export const remainingAt = (t: SlaTimer, at: number, calendar: Calendar): number => Math.max(0, t.targetMs - consumedAt(t, at, calendar));
+
+/** Fold the running stretch up to `at` into `consumedMs` (used before pausing and before the calendar changes). */
+function checkpoint(t: SlaTimer, at: number, calendar: Calendar): SlaTimer {
+  if (t.state !== "running" || t.resumedAt === null || at <= t.resumedAt) return t;
+  return { ...t, consumedMs: Math.min(t.targetMs, consumedAt(t, at, calendar)), resumedAt: at };
+}
+
+export function pauseTimer(t: SlaTimer, at: number, calendar: Calendar): SlaTimer {
+  const s = checkpoint(settle(t, at), at, calendar);
+  if (s.state !== "running") return s;
+  return { ...s, state: "paused", resumedAt: null, dueAt: null };
+}
+
+export function resumeTimer(t: SlaTimer, at: number, calendar: Calendar): SlaTimer {
+  if (t.state !== "paused") return t;
+  return { ...t, state: "running", resumedAt: at, dueAt: addBusinessMs(calendar, at, t.targetMs - t.consumedMs) };
+}
+
+export function achieveTimer(t: SlaTimer, at: number, calendar: Calendar): SlaTimer {
+  const s = checkpoint(settle(t, at), at, calendar);
+  if (isFinished(s)) return s;
+  return { ...s, state: "achieved", resumedAt: null, dueAt: null, finishedAt: at };
+}
+
+export function cancelTimer(t: SlaTimer, at: number, calendar: Calendar): SlaTimer {
+  const s = checkpoint(settle(t, at), at, calendar);
+  if (isFinished(s)) return s;
+  return { ...s, state: "canceled", resumedAt: null, dueAt: null, finishedAt: at };
+}
+
+/**
+ * The calendar changed at `at` (hours, holidays or time zone edited): time counted so far stays counted under the
+ * OLD calendar; the remaining time runs under the NEW one, so the deadline moves.
+ */
+export function recalendarTimer(t: SlaTimer, at: number, oldCalendar: Calendar, newCalendar: Calendar): SlaTimer {
+  const s = checkpoint(settle(t, at), at, oldCalendar);
+  if (s.state !== "running") return s;
+  const from = Math.max(at, s.resumedAt ?? at);
+  return { ...s, resumedAt: from, dueAt: addBusinessMs(newCalendar, from, s.targetMs - s.consumedMs) };
+}
+
+// ── Issue reducer ───────────────────────────────────────────────────────────────────────────────────────────────
+/** What the matched policy asks for: business minutes per metric (absent = not tracked) and when resolution pauses. */
+export interface SlaPolicyTargets {
+  targets: Partial<Record<SlaMetric, { minutes: number; calendar: Calendar }>>;
+  /** Status categories in which the resolution timer pauses (response timers never pause). */
+  pauseResolutionIn: readonly StatusCategory[];
+}
+
+export type SlaEvent =
+  /** The issue opened (its opening customer message is part of this event, not a separate customer_message). */
+  | { type: "issue_created"; at: number; status: StatusCategory }
+  | { type: "customer_message"; at: number }
+  /** A public reply by the team (internal notes are not replies and are not events here). */
+  | { type: "team_reply"; at: number }
+  | { type: "status_changed"; at: number; from: StatusCategory; to: StatusCategory };
+
+/** An issue's SLA state: its timers (finished ones kept as history), whether the team has replied publicly yet, and
+ * the issue's status category (null before issue_created). */
+export interface SlaIssueState { timers: SlaTimer[]; teamReplied: boolean; status: StatusCategory | null }
+export const EMPTY_SLA_STATE: SlaIssueState = { timers: [], teamReplied: false, status: null };
+
+/** The newest timer of a metric that is not finished. */
+const active = (timers: readonly SlaTimer[], metric: SlaMetric): number => {
+  for (let i = timers.length - 1; i >= 0; i--) if (timers[i]!.metric === metric && !isFinished(timers[i]!)) return i;
+  return -1;
+};
+
+/**
+ * Apply one issue event to its timers (old timers are kept as history; at most one unfinished timer per metric):
+ *  - first_response: starts with the issue; achieved by the first public team reply; canceled when the issue ends
+ *    (resolved/closed/ignored) unanswered.
+ *  - next_response: starts at a customer message once the team has replied publicly and none is running;
+ *    achieved by the next public team reply; canceled when the issue ends.
+ *  - follow_up (the team owes an update): runs while the issue is `blocked` — starts on entering blocked and again
+ *    after each public team reply while blocked; achieved by a public team reply; canceled by a customer message
+ *    (next_response takes over; the team's next reply while still blocked starts a new one) or by leaving blocked.
+ *  - resolution: starts with the issue; pauses in `pauseResolutionIn`; achieved on resolved/closed; canceled on
+ *    ignored. Final once finished (a reopened issue is tracked by next_response, not a new resolution timer).
+ * Every timer is first settled at the event time, so a deadline that passed before the event is a breach.
+ */
+export function applySlaEvent(state: SlaIssueState, event: SlaEvent, policy: SlaPolicyTargets): SlaIssueState {
+  const at = event.at;
+  const out = state.timers.map((t) => settle(t, at));
+  let teamReplied = state.teamReplied;
+  let status = state.status;
+  const cal = (m: SlaMetric): Calendar => policy.targets[m]?.calendar ?? [];
+  const start = (m: SlaMetric): void => {
+    const spec = policy.targets[m];
+    if (spec && active(out, m) < 0) out.push(startTimer(m, spec.minutes * 60_000, at, spec.calendar));
+  };
+  const update = (m: SlaMetric, f: (t: SlaTimer, at: number, c: Calendar) => SlaTimer): void => {
+    const i = active(out, m);
+    if (i >= 0) out[i] = f(out[i]!, at, cal(m));
+  };
+
+  switch (event.type) {
+    case "issue_created": {
+      status = event.status;
+      if (event.status === "ignored" || event.status === "resolved" || event.status === "closed") break;
+      start("first_response");
+      start("resolution");
+      if (policy.pauseResolutionIn.includes(event.status)) update("resolution", pauseTimer);
+      if (event.status === "blocked") start("follow_up");
+      break;
+    }
+    case "customer_message": {
+      update("follow_up", cancelTimer);
+      if (teamReplied) start("next_response");
+      break;
+    }
+    case "team_reply": {
+      teamReplied = true;
+      update("first_response", achieveTimer);
+      update("next_response", achieveTimer);
+      update("follow_up", achieveTimer);
+      if (status === "blocked") start("follow_up"); // still blocked: the next update is owed from now
+      break;
+    }
+    case "status_changed": {
+      const { from, to } = event;
+      status = to;
+      if (to === "ignored") {
+        for (const m of SLA_METRICS) update(m, cancelTimer);
+        break;
+      }
+      if (to === "resolved" || to === "closed") {
+        update("first_response", cancelTimer);
+        update("next_response", cancelTimer);
+        update("follow_up", cancelTimer);
+        update("resolution", achieveTimer);
+        break;
+      }
+      if (policy.pauseResolutionIn.includes(to)) update("resolution", pauseTimer);
+      else update("resolution", resumeTimer);
+      if (to === "blocked" && from !== "blocked") start("follow_up");
+      if (from === "blocked" && to !== "blocked") update("follow_up", cancelTimer);
+      break;
+    }
+  }
+  return { timers: out, teamReplied, status };
+}
+
+/** Replay a whole issue timeline (events in time order) — the deterministic recompute of ADR-011. */
+export function replaySla(events: readonly SlaEvent[], policy: SlaPolicyTargets): SlaIssueState {
+  return events.reduce<SlaIssueState>((state, e) => applySlaEvent(state, e, policy), EMPTY_SLA_STATE);
+}
