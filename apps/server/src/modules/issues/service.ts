@@ -9,7 +9,7 @@ import { validateCustom } from "../../lib/custom-fields.ts";
 import { after, decodeKeyset, encodeKeyset, type KeyColumn } from "../../lib/keyset.ts";
 import { changeStatus, createIssue, issueKey, recordEvent, type Issue } from "./domain.ts";
 import { authorName } from "../messages/service.ts";
-import { rematchSla, slaForIssues, type SlaDto } from "../sla/engine.ts";
+import { breachingCondition, NEXT_DUE, rematchSla, slaForIssues, type SlaDto } from "../sla/engine.ts";
 
 export interface IssueDto {
   id: string; key: string; number: number; title: string;
@@ -35,22 +35,27 @@ export interface IssueFields {
   product_area?: string | null | undefined; labels?: string[] | undefined; custom?: Record<string, unknown> | undefined;
 }
 
-export const SORTS = ["updated", "newest", "oldest", "priority"] as const;
+export const SORTS = ["updated", "newest", "oldest", "priority", "sla"] as const;
 export type Sort = (typeof SORTS)[number];
 export interface ListQuery {
   status?: StatusCategory[] | undefined; status_id?: string | undefined; assignee?: string | undefined; team?: string | undefined;
   account?: string | undefined; priority?: Priority[] | undefined; channel?: ChannelKind[] | undefined; label?: string | undefined;
   q?: string | undefined; sort?: Sort | undefined; cursor?: string | undefined; limit?: number | undefined;
+  /** `breaching`: only issues in the Breaching view (T-402b). */
+  sla?: "breaching" | undefined;
 }
 
 const PRIORITY_RANK = sql<number>`CASE ${schema.issues.priority} WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 WHEN 'normal' THEN 2 ELSE 3 END`;
 const UPDATED_TEXT = sql<string>`${schema.issues.updatedAt}::text`;
+const NEXT_DUE_TEXT = sql<string>`${NEXT_DUE}::text`;
 const sortColumns = (sort: Sort): KeyColumn[] => {
   switch (sort) {
     case "updated": return [{ expr: schema.issues.updatedAt, dir: "desc" }, { expr: schema.issues.id, dir: "desc" }];
     case "newest": return [{ expr: schema.issues.id, dir: "desc" }];   // ULIDs are time-ordered: exact keyset
     case "oldest": return [{ expr: schema.issues.id, dir: "asc" }];
     case "priority": return [{ expr: PRIORITY_RANK, dir: "asc" }, { expr: schema.issues.id, dir: "desc" }];
+    // Due first; issues without a running target ('infinity') follow in "updated" order.
+    case "sla": return [{ expr: NEXT_DUE, dir: "asc" }, { expr: schema.issues.updatedAt, dir: "desc" }, { expr: schema.issues.id, dir: "desc" }];
   }
 };
 const order = (cols: KeyColumn[]) => cols.map((c) => (c.dir === "asc" ? asc(c.expr as SQLWrapper as never) : desc(c.expr as SQLWrapper as never)));
@@ -175,6 +180,7 @@ async function listConditions(tx: Tx, ctx: MemberContext, q: ListQuery): Promise
   if (q.account) conds.push(eq(schema.issues.accountId, q.account));
   if (q.priority?.length) conds.push(inArray(schema.issues.priority, q.priority));
   if (q.channel?.length) conds.push(inArray(schema.issues.channelKind, q.channel));
+  if (q.sla === "breaching") conds.push(breachingCondition());
   if (q.label) conds.push(sql`EXISTS (SELECT 1 FROM issue_labels il WHERE il.issue_id = ${schema.issues.id} AND il.label_id = ${q.label})`);
   const term = q.q?.trim();
   if (term) {
@@ -252,7 +258,7 @@ async function applyUpdate(tx: Tx, ctx: MemberContext, ref: string, input: Updat
 }
 
 export interface IssueStats {
-  counts: { open: number; waiting_on_us: number; waiting_on_customer: number; mine: number | null; unassigned: number; done: number };
+  counts: { open: number; waiting_on_us: number; waiting_on_customer: number; mine: number | null; unassigned: number; breaching: number; done: number };
   kpis: {
     new_today: number; new_yesterday: number;
     waiting_on_us: number; avg_wait_seconds: number | null;
@@ -299,6 +305,7 @@ export function createIssuesService(db: Db, opts: IssuesServiceOptions = {}) {
             count(*) FILTER (WHERE status_category = 'waiting_on_customer')::int AS on_customer,
             count(*) FILTER (WHERE ${OPEN} AND assignee_membership_id = ${mineId ?? ""})::int AS mine,
             count(*) FILTER (WHERE ${OPEN} AND assignee_membership_id IS NULL)::int AS unassigned,
+            count(*) FILTER (WHERE ${breachingCondition()})::int AS breaching,
             count(*) FILTER (WHERE status_category IN ('resolved','closed'))::int AS done,
             count(*) FILTER (WHERE status_category <> 'ignored' AND created_at >= date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC')::int AS new_today,
             count(*) FILTER (WHERE status_category <> 'ignored' AND created_at >= (date_trunc('day', now() AT TIME ZONE 'UTC') - interval '1 day') AT TIME ZONE 'UTC'
@@ -320,7 +327,7 @@ export function createIssuesService(db: Db, opts: IssuesServiceOptions = {}) {
           FROM days ORDER BY d`)).rows as IssueStats["series"];
         const n = (v: unknown) => Number(v ?? 0);
         return {
-          counts: { open: n(c.open), waiting_on_us: n(c.on_us), waiting_on_customer: n(c.on_customer), mine: mineId ? n(c.mine) : null, unassigned: n(c.unassigned), done: n(c.done) },
+          counts: { open: n(c.open), waiting_on_us: n(c.on_us), waiting_on_customer: n(c.on_customer), mine: mineId ? n(c.mine) : null, unassigned: n(c.unassigned), breaching: n(c.breaching), done: n(c.done) },
           kpis: {
             new_today: n(c.new_today), new_yesterday: n(c.new_yesterday),
             waiting_on_us: n(c.on_us), avg_wait_seconds: c.avg_wait === null ? null : Math.round(Number(c.avg_wait)),
@@ -361,7 +368,7 @@ export function createIssuesService(db: Db, opts: IssuesServiceOptions = {}) {
         const conds = await listConditions(tx, ctx, q);
         const cursor = decodeKeyset(q.cursor, cols.length);
         if (cursor) conds.push(after(cols, cursor));
-        const rows = await tx.select({ issue: schema.issues, updatedText: UPDATED_TEXT, rank: PRIORITY_RANK })
+        const rows = await tx.select({ issue: schema.issues, updatedText: UPDATED_TEXT, rank: PRIORITY_RANK, ...(sort === "sla" ? { nextDue: NEXT_DUE_TEXT } : {}) })
           .from(schema.issues).where(and(...conds)).orderBy(...order(cols)).limit(limit + 1);
         const page = rows.slice(0, limit);
         const last = page.at(-1);
@@ -369,6 +376,7 @@ export function createIssuesService(db: Db, opts: IssuesServiceOptions = {}) {
           switch (sort) {
             case "updated": return [r.updatedText, r.issue.id];
             case "priority": return [Number(r.rank), r.issue.id];
+            case "sla": return [(r as { nextDue?: string }).nextDue!, r.updatedText, r.issue.id];
             default: return [r.issue.id];
           }
         };

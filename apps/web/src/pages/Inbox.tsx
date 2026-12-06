@@ -4,10 +4,11 @@ import { PRIORITIES, STATUS_CATEGORIES, canTransition, type Priority, type Statu
 import { useCurrentWorkspace, useSession } from "../lib/session.ts";
 import { assignable, useMembers } from "../lib/members.ts";
 import {
-  describeEvent, PRIORITY_LABEL, relativeTime, SORTS, STATUS_LABEL, useIssue, useIssueList, useIssueStats, usePostMessage, useTimeline, useUpdateIssue, viewCount, VIEWS,
+  DEFAULT_SORT, describeEvent, PRIORITY_LABEL, relativeTime, SORTS, STATUS_LABEL, useIssue, useIssueList, useIssueStats, usePostMessage, useTimeline, useUpdateIssue, viewCount, VIEWS,
   CHANNEL_LABEL, isProviderChannel, useDeliverableChannels, type Issue, type MessageMeta, type SortId, type TimelineItem, type ViewId,
 } from "../lib/issues.ts";
 import { Avatar, ChannelBadge, PriorityDot, StatusChip } from "../components/issue-ui.tsx";
+import { SlaPill, SlaTimers } from "../components/sla-ui.tsx";
 import { btn, segmented } from "../components/ui.ts";
 import { useShell } from "../components/AppShell.tsx";
 import { useVirtualizer } from "@tanstack/react-virtual";
@@ -32,7 +33,7 @@ export function Inbox({ defaultView = "open" }: { defaultView?: ViewId }) {
   const { current } = useCurrentWorkspace(session.data);
   const ws = current?.workspace_id ?? null;
   const view = search.view ?? defaultView;
-  const sort = search.sort ?? "updated";
+  const sort = search.sort ?? DEFAULT_SORT;
   const selected = search.issue ?? null;
   const q = search.q?.trim() || undefined;
   const filters: QueueFilters = Object.fromEntries(FILTER_KEYS.filter((k) => search[k]).map((k) => [k, search[k]]));
@@ -214,7 +215,7 @@ function QueueRow({ issue: i, active, checked, selecting, onCheck, measureRef, i
           <span className="font-semibold text-fg">{i.account?.name ?? "No account"}</span>
           <PriorityDot priority={i.priority} />
           <span>{i.key}</span>
-          <span className="ml-auto">{relativeTime(i.updated_at)}</span>
+          <span className="ml-auto flex items-center gap-2"><SlaPill issue={i} />{relativeTime(i.updated_at)}</span>
         </span>
         <span className="line-clamp-2 text-sm font-medium">{i.title}</span>
         <span className="flex items-center gap-1.5">
@@ -401,6 +402,7 @@ function Details({ issue: i, ws, update, memberName, collapsible }: {
         ) : <span className="text-sm text-muted">No account</span>}
         {i.requester && <span className="text-[13px] text-muted">Requester: {i.requester.name || "Unnamed contact"}</span>}
       </div>
+      <SlaTimers issue={i} />
       <div className="flex flex-col gap-3">
         <label className="flex flex-col gap-1 text-[12px] font-semibold text-muted">
           Status

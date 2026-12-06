@@ -21,7 +21,7 @@ class FakeSocket {
 }
 
 const WS = SIGNED_IN.workspaces[0]!.workspace_id;
-const OPEN = "/v1/issues?status=triage,waiting_on_us,waiting_on_customer,blocked&sort=updated&limit=50";
+const OPEN = "/v1/issues?status=triage,waiting_on_us,waiting_on_customer,blocked&sort=sla&limit=50";
 const ISSUE = {
   id: "iss_1", key: "ACME-12", number: 12, title: "CSV export times out", status: { category: "waiting_on_us", id: "sts_1", name: "Open" },
   priority: "high", assignee: null, team_id: null, account: null, requester: { id: "con_1", name: "Hank" }, channel: "email",

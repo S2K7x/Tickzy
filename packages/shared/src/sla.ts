@@ -363,3 +363,39 @@ export function applySlaEvent(state: SlaIssueState, event: SlaEvent, policy: Sla
 export function replaySla(events: readonly SlaEvent[], policy: SlaPolicyTargets): SlaIssueState {
   return events.reduce<SlaIssueState>((state, e) => applySlaEvent(state, e, policy), EMPTY_SLA_STATE);
 }
+
+/**
+ * Whether a breached target still needs the team (T-402b, the Breaching view): a breach is history once what it
+ * measured happened or no longer applies — first response once the team has replied, next response while the issue is
+ * not waiting on the team, follow-up once it is no longer blocked; a resolution breach stands while the issue is open.
+ * The server's Breaching filter (`breachingCondition`) states the same rule in SQL; keep them in step.
+ */
+export function breachOutstanding(metric: SlaMetric, issue: { status: StatusCategory; firstResponseAt: string | Date | null }): boolean {
+  if (!OPEN_CATEGORIES.includes(issue.status)) return false;
+  switch (metric) {
+    case "first_response": return issue.firstResponseAt === null;
+    case "next_response": return issue.status === "triage" || issue.status === "waiting_on_us";
+    case "follow_up": return issue.status === "blocked";
+    case "resolution": return true;
+  }
+}
+const OPEN_CATEGORIES: readonly StatusCategory[] = ["triage", "waiting_on_us", "waiting_on_customer", "blocked"];
+
+/** A target as the API shows it (the latest timer of each metric, ADR-046). */
+export interface SlaTargetView { metric: SlaMetric; state: SlaState; due_at: string | null; warned: boolean }
+
+/**
+ * How urgent an issue's SLA is right now, for pills and the Breaching view: "breached" (an outstanding breach),
+ * "at_risk" (a running target past its warning time, or past due before the checker ran), "running", "paused", or null when
+ * nothing is running or outstanding. `next` is the running target that is due first.
+ */
+export function slaUrgency(targets: readonly SlaTargetView[], issue: { status: StatusCategory; firstResponseAt: string | Date | null }, now: number):
+  { level: "breached" | "at_risk" | "running" | "paused"; target: SlaTargetView } | null {
+  const breached = targets.find((t) => t.state === "breached" && breachOutstanding(t.metric, issue));
+  if (breached) return { level: "breached", target: breached };
+  const running = targets.filter((t) => t.state === "running" && t.due_at).sort((a, b) => Date.parse(a.due_at!) - Date.parse(b.due_at!));
+  const next = running[0];
+  if (next) return { level: running.some((t) => t.warned || Date.parse(t.due_at!) <= now) ? "at_risk" : "running", target: running.find((t) => t.warned || Date.parse(t.due_at!) <= now) ?? next };
+  const paused = targets.find((t) => t.state === "paused");
+  return paused ? { level: "paused", target: paused } : null;
+}

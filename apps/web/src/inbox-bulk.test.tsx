@@ -5,7 +5,7 @@ import axe from "axe-core";
 import { mockApi, renderAt, SIGNED_IN } from "./test-utils.tsx";
 
 /** T-209b: queue filters, multi-select + bulk actions, team and label editing. */
-const OPEN = "/v1/issues?status=triage,waiting_on_us,waiting_on_customer,blocked&sort=updated";
+const OPEN = "/v1/issues?status=triage,waiting_on_us,waiting_on_customer,blocked&sort=sla";
 const base = {
   priority: "normal", assignee: null, team_id: null, account: null, requester: null, channel: "email", product_area: null, labels: [] as { id: string; name: string; color: string }[],
   fields: {}, sla: [], first_response_at: null, resolved_at: null, created_at: "2026-11-23T09:00:00Z", updated_at: new Date().toISOString(), version: 1,

@@ -157,7 +157,7 @@ describe("account profile (T-210)", () => {
   });
 
   it("the inbox can be filtered by account (chip names it)", async () => {
-    routes({ "GET /v1/issues?status=triage,waiting_on_us,waiting_on_customer,blocked&sort=updated&account=acc_globex&limit=50": { status: 200, body: { data: [ISSUE], next_cursor: null } } });
+    routes({ "GET /v1/issues?status=triage,waiting_on_us,waiting_on_customer,blocked&sort=sla&account=acc_globex&limit=50": { status: 200, body: { data: [ISSUE], next_cursor: null } } });
     await renderAt("/inbox?account=acc_globex");
     expect(await screen.findByRole("button", { name: "Remove filter Account: Globex" })).toBeTruthy();
     expect(await screen.findByText("SSO broken for Globex")).toBeTruthy();

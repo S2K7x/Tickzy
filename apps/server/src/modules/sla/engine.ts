@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, sql, type SQL } from "drizzle-orm";
 import { isOpen, newId, type StatusCategory } from "@tickzy/shared";
 import {
   addBusinessMs, applySlaEvent, cancelTimer, isFinished, recalendarTimer, startTimer, SLA_METRICS,
@@ -190,7 +190,7 @@ export async function recalendarSla(tx: Tx, workspaceId: string, scheduleId: str
 }
 
 /** The issue's timers for the API: the latest timer of each metric. */
-export interface SlaDto { metric: SlaMetric; state: SlaTimer["state"]; due_at: string | null; warn_at: string | null; started_at: string; finished_at: string | null; target_minutes: number; consumed_ms: number }
+export interface SlaDto { metric: SlaMetric; state: SlaTimer["state"]; due_at: string | null; warn_at: string | null; warned: boolean; started_at: string; finished_at: string | null; target_minutes: number; consumed_ms: number }
 export async function slaForIssues(tx: Tx, issueIds: readonly string[]): Promise<Map<string, SlaDto[]>> {
   const out = new Map<string, SlaDto[]>();
   if (!issueIds.length) return out;
@@ -200,10 +200,28 @@ export async function slaForIssues(tx: Tx, issueIds: readonly string[]): Promise
   for (const r of rows) latest.set(`${r.issueId}:${r.metric}`, r);
   for (const r of latest.values()) {
     const list = out.get(r.issueId) ?? [];
-    list.push({ metric: r.metric, state: r.state, due_at: r.dueAt?.toISOString() ?? null, warn_at: r.warnAt?.toISOString() ?? null, started_at: r.startedAt.toISOString(),
+    list.push({ metric: r.metric, state: r.state, due_at: r.dueAt?.toISOString() ?? null, warn_at: r.warnAt?.toISOString() ?? null, warned: r.warnedAt !== null, started_at: r.startedAt.toISOString(),
       finished_at: r.finishedAt?.toISOString() ?? null, target_minutes: Math.round(r.targetMs / 60_000), consumed_ms: r.consumedMs });
     out.set(r.issueId, list);
   }
   for (const list of out.values()) list.sort((a, b) => SLA_METRICS.indexOf(a.metric) - SLA_METRICS.indexOf(b.metric));
   return out;
 }
+
+/**
+ * The Breaching view (T-402b): an open issue whose latest timer of some metric is running and at risk (warned, or past
+ * due before the checker ran) or breached and still outstanding. The same rule as `breachOutstanding`/`slaUrgency` in
+ * @tickzy/shared/sla, which the inbox pills use. `now` is the database clock.
+ */
+export const breachingCondition = (): SQL => sql`${schema.issues.statusCategory} IN ('triage','waiting_on_us','waiting_on_customer','blocked') AND EXISTS (
+  SELECT 1 FROM sla_targets t WHERE t.issue_id = ${schema.issues.id}
+    AND NOT EXISTS (SELECT 1 FROM sla_targets l WHERE l.issue_id = t.issue_id AND l.metric = t.metric AND (l.created_at, l.id) > (t.created_at, t.id))
+    AND ((t.state = 'running' AND (t.warned_at IS NOT NULL OR t.due_at <= now()))
+      OR (t.state = 'breached' AND CASE t.metric
+            WHEN 'first_response' THEN ${schema.issues.firstResponseAt} IS NULL
+            WHEN 'next_response' THEN ${schema.issues.statusCategory} IN ('triage','waiting_on_us')
+            WHEN 'follow_up' THEN ${schema.issues.statusCategory} = 'blocked'
+            ELSE true END)))`;
+
+/** SLA-due sort key: the earliest deadline of the issue's running targets; 'infinity' when none runs. */
+export const NEXT_DUE = sql<string>`coalesce((SELECT min(t.due_at) FROM sla_targets t WHERE t.issue_id = ${schema.issues.id} AND t.state = 'running'), 'infinity'::timestamptz)`;

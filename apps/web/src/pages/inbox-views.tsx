@@ -3,6 +3,7 @@ import { errorMessage } from "../lib/api.ts";
 import { roleCan } from "../lib/accounts.ts";
 import { cleanFilters, sameState, useSavedViews, useViewMutations, type SavedView, type ViewState } from "../lib/views.ts";
 import { Modal } from "../components/Modal.tsx";
+import { DEFAULT_SORT } from "../lib/issues.ts";
 import { btn, input, segmented } from "../components/ui.ts";
 
 /**
@@ -19,7 +20,7 @@ export function SavedViewsBar({ ws, role, state, savedId, onOpen, onSaved, onDel
   const all = views.data?.data ?? [];
   const active = savedId ? all.find((v) => v.id === savedId) : undefined;
   const modified = !!active && !sameState(state, { base: active.base, sort: active.sort, filters: active.filters });
-  const isDefault = !Object.keys(cleanFilters(state.filters)).length && state.sort === "updated"; // a plain system tab
+  const isDefault = !Object.keys(cleanFilters(state.filters)).length && state.sort === DEFAULT_SORT; // a plain system tab
   const canSave = !active ? !isDefault : modified;
 
   return (

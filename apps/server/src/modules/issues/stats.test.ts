@@ -35,7 +35,7 @@ afterAll(async () => { await t.teardown(); });
 describe("issue stats (design v2 Overview, inbox tab counts)", () => {
   it("counts views from real data; ignored issues count nowhere", async () => {
     const s = await stats();
-    expect(s.counts).toEqual({ open: 3, waiting_on_us: 2, waiting_on_customer: 1, mine: 1, unassigned: 2, done: 1 });
+    expect(s.counts).toEqual({ open: 3, waiting_on_us: 2, waiting_on_customer: 1, mine: 1, unassigned: 2, breaching: 0, done: 1 });
     expect(s.kpis).toMatchObject({ new_today: 3, new_yesterday: 1, waiting_on_us: 2, waiting_on_customer: 1, resolved_7d: 1, resolved_prev_7d: 0 });
     expect(s.kpis.avg_wait_seconds).toBeGreaterThanOrEqual(0);
     expect(s.kpis.median_first_response_seconds_7d).toBeGreaterThanOrEqual(0);
@@ -52,7 +52,7 @@ describe("issue stats (design v2 Overview, inbox tab counts)", () => {
 
   it("is per workspace; tokens get no 'mine' count", async () => {
     const other = await stats(otherWs);
-    expect(other.counts).toEqual({ open: 0, waiting_on_us: 0, waiting_on_customer: 0, mine: 0, unassigned: 0, done: 0 });
+    expect(other.counts).toEqual({ open: 0, waiting_on_us: 0, waiting_on_customer: 0, mine: 0, unassigned: 0, breaching: 0, done: 0 });
     const tok = (await t.app.inject({ method: "POST", url: "/v1/api-tokens", headers: H(), payload: { name: "r", scopes: ["issues:read"], expires_in_days: null } })).json().token;
     const viaToken = (await t.app.inject({ url: "/v1/issues/stats", headers: { authorization: `Bearer ${tok}` } })).json();
     expect(viaToken.counts.mine).toBeNull();

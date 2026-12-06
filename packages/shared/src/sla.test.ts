@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   EMPTY_SLA_STATE, WEEKDAYS, achieveTimer, addBusinessMs, applySlaEvent, businessMsBetween, businessScheduleSchema, cancelTimer,
   consumedAt, isFinished, isOpenAt, openIntervals, pauseTimer, recalendarTimer, remainingAt, replaySla, resumeTimer, settle,
-  startTimer, zonedTimeToInstant, type BusinessSchedule, type Calendar, type SlaEvent, type SlaPolicyTargets, type SlaTimer,
+  breachOutstanding, slaUrgency, startTimer, zonedTimeToInstant, type BusinessSchedule, type Calendar, type SlaEvent, type SlaPolicyTargets, type SlaTimer,
 } from "./sla.ts";
 
 const H = 3_600_000;
@@ -426,5 +426,32 @@ describe("issue reducer", () => {
       expect(next.timers.filter((t) => t.metric === "resolution").length).toBeLessThanOrEqual(1);
       s = next;
     }
+  });
+});
+
+describe("SLA urgency (T-402b pills and Breaching view)", () => {
+  const at = Date.UTC(2026, 0, 5, 12);
+  const iso = (ms: number) => new Date(at + ms).toISOString();
+  const open = { status: "waiting_on_us" as const, firstResponseAt: null };
+  it("a breach counts only while what it measured is still owed", () => {
+    expect(breachOutstanding("first_response", open)).toBe(true);
+    expect(breachOutstanding("first_response", { ...open, firstResponseAt: iso(0) })).toBe(false);
+    expect(breachOutstanding("next_response", { ...open, status: "triage" })).toBe(true);
+    expect(breachOutstanding("next_response", { ...open, status: "waiting_on_customer" })).toBe(false);
+    expect(breachOutstanding("follow_up", { ...open, status: "blocked" })).toBe(true);
+    expect(breachOutstanding("follow_up", open)).toBe(false);
+    expect(breachOutstanding("resolution", { ...open, status: "waiting_on_customer" })).toBe(true);
+    expect(breachOutstanding("resolution", { ...open, status: "resolved" })).toBe(false);
+  });
+  it("orders breached > at risk > running > paused, and points at the target due first", () => {
+    const run = (metric: "first_response" | "resolution", dueIn: number, warned = false) => ({ metric, state: "running" as const, due_at: iso(dueIn), warned });
+    expect(slaUrgency([], open, at)).toBeNull();
+    expect(slaUrgency([{ metric: "resolution", state: "achieved", due_at: null, warned: false }], open, at)).toBeNull();
+    expect(slaUrgency([{ metric: "resolution", state: "paused", due_at: null, warned: false }], open, at)?.level).toBe("paused");
+    expect(slaUrgency([run("resolution", 9e6), run("first_response", 6e5)], open, at)).toMatchObject({ level: "running", target: { metric: "first_response" } });
+    expect(slaUrgency([run("resolution", 9e6, true), run("first_response", 6e5)], open, at)).toMatchObject({ level: "at_risk", target: { metric: "resolution" } });
+    expect(slaUrgency([run("first_response", -1)], open, at)?.level).toBe("at_risk"); // overdue before the checker ran
+    expect(slaUrgency([run("resolution", 9e6), { metric: "first_response", state: "breached", due_at: null, warned: true }], open, at)?.level).toBe("breached");
+    expect(slaUrgency([run("resolution", 9e6), { metric: "first_response", state: "breached", due_at: null, warned: true }], { ...open, firstResponseAt: iso(0) }, at)?.level).toBe("running");
   });
 });

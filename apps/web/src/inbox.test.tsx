@@ -5,7 +5,7 @@ import axe from "axe-core";
 import { mockApi, renderAt, SIGNED_IN } from "./test-utils.tsx";
 import { describeEvent, relativeTime } from "./lib/issues.ts";
 
-const OPEN = "/v1/issues?status=triage,waiting_on_us,waiting_on_customer,blocked&sort=updated&limit=50";
+const OPEN = "/v1/issues?status=triage,waiting_on_us,waiting_on_customer,blocked&sort=sla&limit=50";
 const ISSUE = {
   id: "iss_1", key: "ACME-12", number: 12, title: "CSV export times out", status: { category: "waiting_on_us", id: "sts_1", name: "Open" },
   priority: "high", assignee: null, team_id: null, account: { id: "acc_1", name: "Globex", tier: "Enterprise" }, requester: { id: "con_1", name: "Hank" },
@@ -58,7 +58,7 @@ describe("inbox queue (T-209a)", () => {
   });
 
   it("views and sort drive the API query and the URL; an empty view explains why", async () => {
-    const calls = base({ "GET /v1/issues?status=waiting_on_customer&sort=updated&limit=50": { status: 200, body: { data: [], next_cursor: null } } });
+    const calls = base({ "GET /v1/issues?status=waiting_on_customer&sort=sla&limit=50": { status: 200, body: { data: [], next_cursor: null } } });
     const { router } = await renderAt("/inbox");
     await userEvent.click(await screen.findByRole("link", { name: "Waiting on customer" }));
     expect(await screen.findByText(/No issues in “Waiting on customer”/)).toBeTruthy();
@@ -71,7 +71,7 @@ describe("inbox queue (T-209a)", () => {
   });
 
   it("'Mine' asks for issues assigned to the signed-in member", async () => {
-    const calls = base({ "GET /v1/issues?assignee=me&status=triage,waiting_on_us,waiting_on_customer,blocked&sort=updated&limit=50": { status: 200, body: { data: [], next_cursor: null } } });
+    const calls = base({ "GET /v1/issues?assignee=me&status=triage,waiting_on_us,waiting_on_customer,blocked&sort=sla&limit=50": { status: 200, body: { data: [], next_cursor: null } } });
     await renderAt("/mine");
     await screen.findByText(/No issues in “Mine”/);
     expect(calls.some((c) => c.url.includes("assignee=me"))).toBe(true);

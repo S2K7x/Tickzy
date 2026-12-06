@@ -19,7 +19,7 @@ describe("inbound email flags", () => {
   it("shows unverified sender, separate thread, automated, spam and not-imported attachments — as text, with explanations", async () => {
     mockApi({
       "GET /v1/auth/session": { status: 200, body: SIGNED_IN },
-      "GET /v1/issues?status=triage,waiting_on_us,waiting_on_customer,blocked&sort=updated&limit=50": { status: 200, body: { data: [ISSUE], next_cursor: null } },
+      "GET /v1/issues?status=triage,waiting_on_us,waiting_on_customer,blocked&sort=sla&limit=50": { status: 200, body: { data: [ISSUE], next_cursor: null } },
       "GET /v1/issues/ACME-9": { status: 200, body: ISSUE },
       "GET /v1/issues/ACME-9/timeline": { status: 200, body: { truncated: false, data: [
         msg("msg_1", "Wire the refund to IBAN X", { sender_verified: false, thread_unverified: true, spam: true }),
@@ -55,7 +55,7 @@ describe("inbound email flags", () => {
       message: { id: "msg_out", visibility: "public", direction: "out", author: { type: "member", id: "usr_1", name: "Maya" }, body: { text: "We are on it", ast: null }, source: "ui", delivery_state: null, edited_at: null, meta: {} } };
     const routes = (deliverable: string[]) => mockApi({
       "GET /v1/auth/session": { status: 200, body: SIGNED_IN },
-      "GET /v1/issues?status=triage,waiting_on_us,waiting_on_customer,blocked&sort=updated&limit=50": { status: 200, body: { data: [ISSUE], next_cursor: null } },
+      "GET /v1/issues?status=triage,waiting_on_us,waiting_on_customer,blocked&sort=sla&limit=50": { status: 200, body: { data: [ISSUE], next_cursor: null } },
       "GET /v1/issues/ACME-9": { status: 200, body: ISSUE },
       "GET /v1/issues/ACME-9/timeline": { status: 200, body: { truncated: false, data: [reply] } },
       "GET /v1/channels/delivery": { status: 200, body: { deliverable } },
@@ -82,7 +82,7 @@ describe("inbound email flags", () => {
       message: { id, visibility: "public", direction: "out", author: { type: "member", id: "usr_1", name: "Maya" }, body: { text, ast: null }, source: "ui", delivery_state, edited_at: null, meta } });
     mockApi({
       "GET /v1/auth/session": { status: 200, body: SIGNED_IN },
-      "GET /v1/issues?status=triage,waiting_on_us,waiting_on_customer,blocked&sort=updated&limit=50": { status: 200, body: { data: [ISSUE], next_cursor: null } },
+      "GET /v1/issues?status=triage,waiting_on_us,waiting_on_customer,blocked&sort=sla&limit=50": { status: 200, body: { data: [ISSUE], next_cursor: null } },
       "GET /v1/issues/ACME-9": { status: 200, body: ISSUE },
       "GET /v1/issues/ACME-9/timeline": { status: 200, body: { truncated: false, data: [
         out("msg_a", "On its way", "pending", {}),

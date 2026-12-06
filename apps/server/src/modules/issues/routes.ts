@@ -24,7 +24,7 @@ export const IssueSchema = z.object({
   labels: z.array(z.object({ id: z.string(), name: z.string(), color: z.string() })),
   fields: z.record(z.string(), z.unknown()), sla: z.array(z.object({
     metric: z.enum(["first_response", "next_response", "follow_up", "resolution"]), state: z.enum(["running", "paused", "achieved", "breached", "canceled"]),
-    due_at: z.string().nullable(), warn_at: z.string().nullable(), started_at: z.string(), finished_at: z.string().nullable(), target_minutes: z.number().int(), consumed_ms: z.number().int(),
+    due_at: z.string().nullable(), warn_at: z.string().nullable(), warned: z.boolean(), started_at: z.string(), finished_at: z.string().nullable(), target_minutes: z.number().int(), consumed_ms: z.number().int(),
   })),
   first_response_at: z.string().nullable(), resolved_at: z.string().nullable(),
   created_at: z.string(), updated_at: z.string(), version: z.number(),
@@ -70,7 +70,8 @@ export function issueRoutes(db: Db, opts: IssuesServiceOptions = {}) {
           assignee: z.string().max(64).optional().describe("membership id, `me` or `none`"), team: Id64.optional(), account: Id64.optional(),
           priority: csv(PRIORITIES).optional(), channel: csv(CHANNEL_KINDS).optional(), label: Id64.optional(),
           q: z.string().max(200).optional().describe("title text or an issue key such as ACME-12"),
-          sort: z.enum(SORTS).optional(), cursor: z.string().max(500).optional(), limit: z.coerce.number().int().min(1).max(100).optional(),
+          sla: z.enum(["breaching"]).optional().describe("`breaching`: open issues with an SLA target at risk or an outstanding breach"),
+          sort: z.enum(SORTS).optional().describe("`sla`: the running SLA target due first comes first"), cursor: z.string().max(500).optional(), limit: z.coerce.number().int().min(1).max(100).optional(),
         }),
         response: { 200: z.object({ data: z.array(IssueSchema), next_cursor: z.string().nullable() }) },
       },
@@ -80,7 +81,7 @@ export function issueRoutes(db: Db, opts: IssuesServiceOptions = {}) {
       schema: {
         tags: ["issues"], summary: "Counts per view, KPIs and 14-day daily series (UTC) for dashboards and inbox tabs", headers: WorkspaceHeader,
         response: { 200: z.object({
-          counts: z.object({ open: z.number(), waiting_on_us: z.number(), waiting_on_customer: z.number(), mine: z.number().nullable(), unassigned: z.number(), done: z.number() }),
+          counts: z.object({ open: z.number(), waiting_on_us: z.number(), waiting_on_customer: z.number(), mine: z.number().nullable(), unassigned: z.number(), breaching: z.number(), done: z.number() }),
           kpis: z.object({
             new_today: z.number(), new_yesterday: z.number(), waiting_on_us: z.number(), avg_wait_seconds: z.number().nullable(),
             waiting_on_customer: z.number(), resolved_7d: z.number(), resolved_prev_7d: z.number(), median_first_response_seconds_7d: z.number().nullable(),

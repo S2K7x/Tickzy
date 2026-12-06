@@ -5,7 +5,7 @@ import axe from "axe-core";
 import { mockApi, renderAt, SIGNED_IN } from "./test-utils.tsx";
 
 /** T-211: saved views in the inbox (and the ⌘K palette). */
-const OPEN = "/v1/issues?status=triage,waiting_on_us,waiting_on_customer,blocked&sort=updated";
+const OPEN = "/v1/issues?status=triage,waiting_on_us,waiting_on_customer,blocked&sort=sla";
 const base = {
   priority: "urgent", assignee: null, team_id: null, account: null, requester: null, channel: "email", product_area: null, labels: [],
   fields: {}, sla: [], first_response_at: null, resolved_at: null, created_at: "", updated_at: new Date().toISOString(), version: 1,
@@ -21,7 +21,7 @@ const routes = (over: Record<string, unknown> = {}, role = "admin") => mockApi({
   [`GET ${OPEN}&limit=50`]: { status: 200, body: { data: [A, B], next_cursor: null } },
   "GET /v1/issues?status=triage,waiting_on_us,waiting_on_customer,blocked&sort=priority&priority=urgent%2Chigh&limit=50": { status: 200, body: { data: [A], next_cursor: null } },
   "GET /v1/issues?status=triage,waiting_on_us,waiting_on_customer,blocked&sort=priority&priority=urgent&limit=50": { status: 200, body: { data: [A], next_cursor: null } },
-  "GET /v1/issues?status=triage,waiting_on_us,waiting_on_customer,blocked&sort=updated&priority=urgent&limit=50": { status: 200, body: { data: [A], next_cursor: null } },
+  "GET /v1/issues?status=triage,waiting_on_us,waiting_on_customer,blocked&sort=sla&priority=urgent&limit=50": { status: 200, body: { data: [A], next_cursor: null } },
   "GET /v1/labels": { status: 200, body: { data: [] } },
   "GET /v1/teams": { status: 200, body: { data: [] } },
   "GET /v1/accounts?limit=50": { status: 200, body: { data: [], next_cursor: null } },
@@ -57,7 +57,7 @@ describe("saved views (T-211)", () => {
   });
 
   it("saves the current state as a new view (shared) and opens it", async () => {
-    const created = { ...HOT, id: "vw_01JD00000000000000000000N0", name: "Urgent only", filters: { priority: "urgent" }, sort: "updated", shared: true };
+    const created = { ...HOT, id: "vw_01JD00000000000000000000N0", name: "Urgent only", filters: { priority: "urgent" }, sort: "sla", shared: true };
     const calls = routes({ "POST /v1/views": { status: 201, body: created } });
     const { router } = await renderAt("/inbox?priority=urgent");
     await userEvent.click(await screen.findByRole("button", { name: "Save view" }));
@@ -66,7 +66,7 @@ describe("saved views (T-211)", () => {
     await userEvent.type(within(dlg).getByLabelText("Name"), "Urgent only");
     await userEvent.click(within(dlg).getByRole("checkbox", { name: /Share with the workspace/ }));
     await userEvent.click(within(dlg).getByRole("button", { name: "Save view" }));
-    await waitFor(() => expect(calls.find((c) => c.method === "POST")?.body).toEqual({ base: "open", sort: "updated", filters: { priority: "urgent" }, name: "Urgent only", shared: true }));
+    await waitFor(() => expect(calls.find((c) => c.method === "POST")?.body).toEqual({ base: "open", sort: "sla", filters: { priority: "urgent" }, name: "Urgent only", shared: true }));
     await waitFor(() => expect(router.state.location.search).toMatchObject({ saved: created.id }));
   });
 

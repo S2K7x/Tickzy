@@ -88,6 +88,8 @@ erDiagram
 | `issues` + | sla_policy_id (composite FK) — the matched policy |
 | `sla_targets` | id `slt_`, workspace_id, issue_id (cascade), policy_id, metric (first_response, next_response, follow_up, resolution), state (running, paused, achieved, breached, canceled), target_ms, schedule_ids (fixed at start), started_at, consumed_ms (≤ target), resumed_at, due_at, warn_at, warned_at, finished_at; CHECKs tie state to these columns; partial unique (issue_id, metric) for unfinished; partial indexes on due_at / warn_at where running; definer `sla_targets_due(now, limit)` (ids only) |
 
+0026 (T-402b-1): `saved_views.base` also allows `breaching`, `saved_views.sort` also allows `sla` (CHECKs widened; existing rows unaffected). The Breaching filter and the SLA-due sort read an issue's running targets through `sla_targets_one_open (issue_id, metric)`; no new index.
+
 ### AI & knowledge (M4)
 | `ai_actions` | id `aia_`, workspace_id, issue_id, route, kind(triage,draft,summary,segment), input_ref, output jsonb, sources jsonb, model, tokens_in, tokens_out, cost_usd numeric(10,5), latency_ms, accepted bool null, created_at |
 | `ai_usage_daily` | workspace_id, day, route, tokens, cost_usd |

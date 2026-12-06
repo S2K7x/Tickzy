@@ -3,6 +3,7 @@ import type { Priority, StatusCategory } from "@tickzy/shared/lifecycle";
 import { api } from "./api.ts";
 import { pollUnlessLive } from "./realtime.ts";
 import { SYSTEM_VIEWS, type SystemViewId } from "@tickzy/shared/views";
+import type { SlaMetric } from "@tickzy/shared/sla";
 
 /** Issues API client (api-spec §1, T-204/T-205). */
 export interface Issue {
@@ -17,8 +18,14 @@ export interface Issue {
   product_area: string | null;
   labels: { id: string; name: string; color: string }[];
   fields: Record<string, unknown>;
+  /** The latest timer of each SLA metric (ADR-046); empty when no SLA policy applies. */
+  sla: IssueSla[];
   first_response_at: string | null; resolved_at: string | null;
   created_at: string; updated_at: string; version: number;
+}
+export interface IssueSla {
+  metric: SlaMetric; state: "running" | "paused" | "achieved" | "breached" | "canceled";
+  due_at: string | null; warn_at: string | null; warned: boolean; started_at: string; finished_at: string | null; target_minutes: number; consumed_ms: number;
 }
 export interface TimelineMessage {
   kind: "message"; id: string; created_at: string;
@@ -52,10 +59,13 @@ export type TimelineItem = TimelineMessage | TimelineEvent;
 /** Inbox system views (ux-spec S2), defined once in @tickzy/shared/views (the server counts saved views with them). */
 export const VIEWS = SYSTEM_VIEWS.map((v) => ({
   id: v.id, label: v.label,
-  query: `${"assignee" in v ? `assignee=${v.assignee}&` : ""}status=${v.status.join(",")}`,
+  query: `${"assignee" in v ? `assignee=${v.assignee}&` : ""}status=${v.status.join(",")}${"sla" in v ? `&sla=${v.sla}` : ""}`,
 }));
 export type ViewId = SystemViewId;
+/** The inbox opens sorted by SLA due (ux-spec S2); issues without a running SLA follow, most recently updated first. */
+export const DEFAULT_SORT = "sla";
 export const SORTS = [
+  { id: "sla", label: "SLA due" },
   { id: "updated", label: "Recently updated" },
   { id: "newest", label: "Newest" },
   { id: "oldest", label: "Oldest" },
@@ -102,7 +112,7 @@ export function useIssueList(ws: string | null, view: ViewId, sort: SortId, extr
 }
 
 export interface IssueStats {
-  counts: { open: number; waiting_on_us: number; waiting_on_customer: number; mine: number | null; unassigned: number; done: number };
+  counts: { open: number; waiting_on_us: number; waiting_on_customer: number; mine: number | null; unassigned: number; breaching: number; done: number };
   kpis: {
     new_today: number; new_yesterday: number; waiting_on_us: number; avg_wait_seconds: number | null; waiting_on_customer: number;
     resolved_7d: number; resolved_prev_7d: number; median_first_response_seconds_7d: number | null;
@@ -122,7 +132,7 @@ export function useIssueStats(ws: string | null) {
 export function viewCount(stats: IssueStats | undefined, view: ViewId): number | null {
   if (!stats) return null;
   const c = stats.counts;
-  return ({ open: c.open, "on-us": c.waiting_on_us, "on-customer": c.waiting_on_customer, mine: c.mine, unassigned: c.unassigned, done: c.done } as Record<ViewId, number | null>)[view];
+  return ({ open: c.open, "on-us": c.waiting_on_us, "on-customer": c.waiting_on_customer, mine: c.mine, unassigned: c.unassigned, breaching: c.breaching, done: c.done } as Record<ViewId, number | null>)[view];
 }
 
 /** "42s", "5 min", "3.2 h", "1.8 days" — durations in KPI captions. */
