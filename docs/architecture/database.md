@@ -82,10 +82,11 @@ erDiagram
 | `external_links` | id, workspace_id, issue_id, provider(linear,jira,github), external_id, url, title, status, synced_at | |
 | `problems` (GA) | id `prb_`, workspace_id, title, status, external_link_id | |
 
-### SLA (M3)
-| `business_schedules` | id, workspace_id, name, timezone, weekly_hours jsonb, holidays jsonb |
-| `sla_policies` | id, workspace_id, name, conditions jsonb, targets jsonb (metric, minutes, schedule_ids), pause_categories text[], position, enabled |
-| `sla_targets` | id, workspace_id, issue_id, policy_id, metric(first_response,next_response,follow_up,resolution), state(running,paused,achieved,breached,canceled), started_at, due_at, consumed_ms, warned_at, finished_at; idx (state, due_at) where state='running' |
+### SLA (0025, T-402a, ADR-045/046) — built
+| `business_schedules` | id `bsc_`, workspace_id, name (unique per workspace among active, case-insensitive), definition jsonb (`{timezone, weekly, overrides}` validated by `@tickzy/shared/sla`), archived_at |
+| `sla_policies` | id `slp_`, workspace_id, name, position, enabled, conditions jsonb `{priority?, channel?, tier?, account_ids?}`, targets jsonb `{metric: {minutes, schedule_ids}}`, pause_resolution_in text[], warn_percent (50–99, default 80), archived_at |
+| `issues` + | sla_policy_id (composite FK) — the matched policy |
+| `sla_targets` | id `slt_`, workspace_id, issue_id (cascade), policy_id, metric (first_response, next_response, follow_up, resolution), state (running, paused, achieved, breached, canceled), target_ms, schedule_ids (fixed at start), started_at, consumed_ms (≤ target), resumed_at, due_at, warn_at, warned_at, finished_at; CHECKs tie state to these columns; partial unique (issue_id, metric) for unfinished; partial indexes on due_at / warn_at where running; definer `sla_targets_due(now, limit)` (ids only) |
 
 ### AI & knowledge (M4)
 | `ai_actions` | id `aia_`, workspace_id, issue_id, route, kind(triage,draft,summary,segment), input_ref, output jsonb, sources jsonb, model, tokens_in, tokens_out, cost_usd numeric(10,5), latency_ms, accepted bool null, created_at |

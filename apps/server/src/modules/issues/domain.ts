@@ -2,6 +2,7 @@ import { and, eq, sql } from "drizzle-orm";
 import { AppError, applyMessage, canTransition, newId, timestampsForTransition, type LifecycleOutcome, type MessageKind, type Priority, type StatusCategory } from "@tickzy/shared";
 import { schema, type ChannelKind, type Tx } from "@tickzy/db";
 import type { Actor } from "../../http/auth.ts";
+import { applySlaEvents, startSlaForNewIssue } from "../sla/engine.ts";
 
 /**
  * Issue domain operations (T-202). They run inside a caller-provided tenant transaction (withWorkspace) so API
@@ -56,7 +57,9 @@ export async function createIssue(tx: Tx, workspaceId: string, actor: EventActor
   }).returning();
   await recordEvent(tx, workspaceId, issue!.id, "issue.created", actor, { number, category, channel: input.channelKind });
   await tx.insert(schema.outbox).values({ workspaceId, type: "issue.created", payload: { issue_id: issue!.id, number } });
-  return issue!;
+  await startSlaForNewIssue(tx, workspaceId, issue!);
+  const [withSla] = await tx.select().from(schema.issues).where(eq(schema.issues.id, issue!.id));
+  return withSla!;
 }
 
 /**
@@ -102,6 +105,9 @@ export async function changeStatus(tx: Tx, workspaceId: string, actor: Actor, is
   await recordEvent(tx, workspaceId, issueId, "issue.status_changed", actor, {
     from: { category: issue.statusCategory, status_id: issue.statusId }, to: { category, status_id: statusId }, reason: "manual",
   });
+  if (category !== issue.statusCategory) {
+    await applySlaEvents(tx, workspaceId, issue, [{ type: "status_changed", at: now.getTime(), from: issue.statusCategory, to: category }]);
+  }
   await tx.insert(schema.outbox).values({ workspaceId, type: "issue.updated", payload: { issue_id: issueId, fields: ["status"] } });
   return updated!;
 }
@@ -136,6 +142,14 @@ export async function applyMessageToIssue(tx: Tx, workspaceId: string, issueId: 
       from: { category: issue.statusCategory, status_id: issue.statusId }, to: { category: outcome.to, status_id: set.statusId }, reason: outcome.reason, message_id: messageId,
     });
     await tx.insert(schema.outbox).values({ workspaceId, type: "issue.status_changed", payload: { issue_id: issueId, from: issue.statusCategory, to: outcome.to, reason: outcome.reason } });
+  }
+  // SLA timers (ADR-046): the message, then the status change it caused, at the message's time.
+  if (kind !== "team_internal" && outcome.action !== "new_issue") {
+    const at = now.getTime();
+    await applySlaEvents(tx, workspaceId, issue, [
+      kind === "customer_public" ? { type: "customer_message", at } : { type: "team_reply", at },
+      ...(outcome.action === "transition" ? [{ type: "status_changed" as const, at, from: issue.statusCategory, to: outcome.to }] : []),
+    ]);
   }
   return { issue: updated!, outcome };
 }

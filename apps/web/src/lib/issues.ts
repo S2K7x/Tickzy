@@ -235,6 +235,9 @@ export function relativeTime(iso: string, now: Date = new Date()): string {
   return new Date(iso).toLocaleDateString(undefined, { month: "short", day: "numeric" });
 }
 
+/** SLA metric names (ADR-045). */
+export const SLA_METRIC_LABEL: Record<string, string> = { first_response: "first response", next_response: "next response", follow_up: "follow-up", resolution: "resolution" };
+
 /** Human sentence for a timeline event — every automatic change says why (ux-spec §2.5). */
 const REASONS: Record<string, string> = {
   team_replied: "the team replied", customer_replied: "the customer replied", reopened_by_customer: "the customer wrote again", manual: "",
@@ -263,6 +266,8 @@ export function describeEvent(e: TimelineEvent["event"], names: { member: (membe
     case "issue.followup_opened": return `Customer wrote again — follow-up ${d.key} opened`;
     case "issue.message_edited": return d.source === "slack" ? "A message was edited in Slack" : "A message was edited";
     case "issue.message_deleted": return d.source === "slack" ? "A message was deleted in Slack (its text was removed here too)" : "A message was deleted";
+    case "sla.warning": return `SLA warning: ${SLA_METRIC_LABEL[d.metric as string] ?? "target"} is due soon`;
+    case "sla.breached": return `SLA breached: ${SLA_METRIC_LABEL[d.metric as string] ?? "target"} was due ${d.due_at ? new Date(d.due_at).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : "earlier"}`;
     default: return e.type;
   }
 }

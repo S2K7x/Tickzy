@@ -76,7 +76,8 @@
 
 ### M4 · SLA, routing, analytics (Epics E8, E9)
 | T-401 | P0 | L | T-202 | SLA engine pure functions (schedules, holidays, pause, multi-schedule) | ADR-011 semantics (detailed in ADR-045) | property-based tests ✅ done 2026-12-06 (`@tickzy/shared/sla`, 28 tests incl. 9 seeded properties) |
-| T-402 | P0 | M | T-401,T-009 | SLA persistence, recompute on events, scanner job, notifications | FR-5.4 | integration with fake clock |
+| T-402a | P0 | M | T-401,T-009 | SLA persistence (0025), timers updated with every issue change, policy matching/re-matching, schedule edits move deadlines, checker job (warning/breach once), settings API (schedules, policies, reorder) | FR-5.1–5.4, ADR-046 | integration with fake clock ✅ done 2026-12-06 (11 tests + real-process smoke) |
+| T-402b | P0 | M | T-402a | SLA notifications (in-app, Slack, email) from `sla.warning`/`sla.breached`; "Breaching" view; SLA-due sort; SLA pills in the inbox | FR-5.4, UX S2 | integration + component + browser |
 | T-403 | P0 | M | T-402 | SLA & business-hours settings UI + preview | UX S10 | component tests |
 | T-404 | P0 | M | T-204 | Teams & round-robin assignment; built-in automations (auto-assign, auto-close 7d) | FR-3.4, FR-6 MVP | integration |
 | T-405 | P0 | M | T-402 | Metrics rollups + `/v1/analytics/overview` | FR-10.1 definitions documented | SQL fixture tests |

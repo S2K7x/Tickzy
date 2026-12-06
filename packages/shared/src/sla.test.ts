@@ -385,6 +385,15 @@ describe("issue reducer", () => {
     expect(replaySla([ev(0, { type: "issue_created", status: "ignored" })], policy)).toEqual({ ...EMPTY_SLA_STATE, status: "ignored" });
   });
 
+  it("an existing timer keeps counting in its own calendar (timerCalendar)", () => {
+    const day: SlaPolicyTargets = { targets: { resolution: { minutes: 24 * 60, calendar: cal } }, pauseResolutionIn: ["waiting_on_customer"] };
+    const started = replaySla([ev(0, { type: "issue_created", status: "triage" })], day); // Mon 09:00, London hours
+    const pause = { type: "status_changed", at: at("2027-01-12T08:00:00Z"), from: "triage", to: "waiting_on_customer" } as const; // Tue 08:00
+    const nowAllDay: SlaPolicyTargets = { ...day, targets: { resolution: { minutes: 24 * 60, calendar: [] } } }; // policy edited to 24/7
+    expect(applySlaEvent(started, pause, nowAllDay).timers[0]!.consumedMs).toBe(23 * H); // counted in the new calendar
+    expect(applySlaEvent(started, pause, { ...nowAllDay, timerCalendar: (i) => (i === 0 ? cal : undefined) }).timers[0]!.consumedMs).toBe(8 * H); // its own
+  });
+
   it("an issue created while waiting on the customer starts with resolution paused", () => {
     const s = replaySla([ev(0, { type: "issue_created", status: "waiting_on_customer" })], policy);
     expect(summary(s)).toEqual(["first_response:running", "resolution:paused"]);

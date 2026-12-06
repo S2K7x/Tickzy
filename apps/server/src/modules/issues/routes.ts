@@ -22,7 +22,10 @@ export const IssueSchema = z.object({
   requester: z.object({ id: z.string(), name: z.string() }).nullable(),
   channel: z.enum(CHANNEL_KINDS), product_area: z.string().nullable(),
   labels: z.array(z.object({ id: z.string(), name: z.string(), color: z.string() })),
-  fields: z.record(z.string(), z.unknown()), sla: z.array(z.never()),
+  fields: z.record(z.string(), z.unknown()), sla: z.array(z.object({
+    metric: z.enum(["first_response", "next_response", "follow_up", "resolution"]), state: z.enum(["running", "paused", "achieved", "breached", "canceled"]),
+    due_at: z.string().nullable(), warn_at: z.string().nullable(), started_at: z.string(), finished_at: z.string().nullable(), target_minutes: z.number().int(), consumed_ms: z.number().int(),
+  })),
   first_response_at: z.string().nullable(), resolved_at: z.string().nullable(),
   created_at: z.string(), updated_at: z.string(), version: z.number(),
 });

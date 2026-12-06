@@ -11,6 +11,7 @@ import type { SlackApi } from "./lib/slack-api.ts";
 import type { Vault } from "./lib/vault.ts";
 import { purgeInboundEvents } from "./modules/ingest/processor.ts";
 import { runDueSlackErasures } from "./modules/slack/erasure.ts";
+import { runSlaChecks, SLA_CHECK_INTERVAL_MS } from "./modules/sla/checker.ts";
 
 export interface Worker {
   stop(): Promise<void>;
@@ -32,8 +33,25 @@ export async function startWorker(deps: { database: Database; queue: JobQueue; c
   void purge();
   const purgeTimer = setInterval(() => void purge(), 60 * 60 * 1000);
   purgeTimer.unref();
+  // SLA warnings and breaches (T-402a, ADR-046): every 30 s. One run at a time.
+  let checking = false;
+  const checkSla = async () => {
+    if (checking) return;
+    checking = true;
+    try {
+      await runSlaChecks(deps.database.db);
+    } catch (err) {
+      deps.log("sla check failed", err);
+    } finally {
+      checking = false;
+    }
+  };
+  void checkSla();
+  const slaTimer = setInterval(() => void checkSla(), SLA_CHECK_INTERVAL_MS);
+  slaTimer.unref();
   return {
     async stop() {
+      clearInterval(slaTimer);
       clearInterval(purgeTimer);
       await relay.stop();
       await deps.queue.stop();

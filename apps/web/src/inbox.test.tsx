@@ -188,6 +188,8 @@ describe("inbox helpers", () => {
     expect(describeEvent({ type: "issue.assigned", actor: { type: "user", id: null }, data: { to: "mem_1" } }, names)).toBe("Assigned to Maya");
     expect(describeEvent({ type: "issue.status_changed", actor: { type: "system", id: null }, data: { to: { category: "waiting_on_us" }, reason: "reopened_by_customer" } }, names)).toBe("Status → Waiting on us · automatically, because the customer wrote again");
     expect(describeEvent({ type: "issue.status_changed", actor: { type: "user", id: null }, data: { to: { category: "resolved" }, reason: "manual" } }, names)).toBe("Status → Resolved");
+    expect(describeEvent({ type: "sla.warning", actor: { type: "system", id: null }, data: { metric: "first_response", due_at: "2026-12-06T10:00:00Z" } }, names)).toBe("SLA warning: first response is due soon");
+    expect(describeEvent({ type: "sla.breached", actor: { type: "system", id: null }, data: { metric: "follow_up", due_at: "2026-12-06T10:00:00Z" } }, names)).toMatch(/^SLA breached: follow-up was due Dec 6, /);
     expect(describeEvent({ type: "issue.updated", actor: { type: "user", id: null }, data: { changes: { priority: { from: "normal", to: "urgent" } } } }, names)).toBe("Updated priority → Urgent");
   });
 });

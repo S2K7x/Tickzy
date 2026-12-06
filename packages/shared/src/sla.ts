@@ -260,6 +260,9 @@ export interface SlaPolicyTargets {
   targets: Partial<Record<SlaMetric, { minutes: number; calendar: Calendar }>>;
   /** Status categories in which the resolution timer pauses (response timers never pause). */
   pauseResolutionIn: readonly StatusCategory[];
+  /** The calendar an EXISTING timer (by index in the state) counts in, when it differs from the metric's current one
+   * (a timer keeps the schedules it started with). Defaults to the metric's calendar. */
+  timerCalendar?: (index: number) => Calendar | undefined;
 }
 
 export type SlaEvent =
@@ -306,7 +309,7 @@ export function applySlaEvent(state: SlaIssueState, event: SlaEvent, policy: Sla
   };
   const update = (m: SlaMetric, f: (t: SlaTimer, at: number, c: Calendar) => SlaTimer): void => {
     const i = active(out, m);
-    if (i >= 0) out[i] = f(out[i]!, at, cal(m));
+    if (i >= 0) out[i] = f(out[i]!, at, (i < state.timers.length ? policy.timerCalendar?.(i) : undefined) ?? cal(m));
   };
 
   switch (event.type) {

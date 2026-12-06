@@ -30,6 +30,9 @@ export const ID_PREFIXES = {
   inboundEvent: "ine",
   sendingDomain: "sdm",
   widgetVisitor: "wv",
+  businessSchedule: "bsc",
+  slaPolicy: "slp",
+  slaTarget: "slt",
   request: "req",
 } as const;
 

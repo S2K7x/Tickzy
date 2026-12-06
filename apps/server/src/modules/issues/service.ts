@@ -9,6 +9,7 @@ import { validateCustom } from "../../lib/custom-fields.ts";
 import { after, decodeKeyset, encodeKeyset, type KeyColumn } from "../../lib/keyset.ts";
 import { changeStatus, createIssue, issueKey, recordEvent, type Issue } from "./domain.ts";
 import { authorName } from "../messages/service.ts";
+import { rematchSla, slaForIssues, type SlaDto } from "../sla/engine.ts";
 
 export interface IssueDto {
   id: string; key: string; number: number; title: string;
@@ -21,7 +22,8 @@ export interface IssueDto {
   channel: ChannelKind; product_area: string | null;
   labels: { id: string; name: string; color: string }[];
   fields: Record<string, unknown>;
-  sla: never[];
+  /** The latest timer of each SLA metric (ADR-046); empty when no policy applies. */
+  sla: SlaDto[];
   first_response_at: string | null; resolved_at: string | null;
   created_at: string; updated_at: string; version: number;
 }
@@ -94,6 +96,7 @@ export async function toDtos(tx: Tx, rows: Issue[]): Promise<IssueDto[]> {
     .where(inArray(schema.issueLabels.issueId, ids)).orderBy(asc(schema.labels.name));
   const byId = <T extends { id: string }>(xs: T[]) => new Map(xs.map((x) => [x.id, x]));
   const [S, M, A, C] = [byId(statuses), byId(members), byId(accounts), byId(contacts)];
+  const slas = await slaForIssues(tx, ids);
   return rows.map((r) => {
     const st = S.get(r.statusId)!;
     const m = r.assigneeMembershipId ? M.get(r.assigneeMembershipId) : undefined;
@@ -108,7 +111,7 @@ export async function toDtos(tx: Tx, rows: Issue[]): Promise<IssueDto[]> {
       requester: c ? { id: c.id, name: c.name } : null,
       channel: r.channelKind, product_area: r.productArea,
       labels: labels.filter((l) => l.issueId === r.id).map(({ id, name, color }) => ({ id, name, color })),
-      fields: r.custom, sla: [],
+      fields: r.custom, sla: slas.get(r.id) ?? [],
       first_response_at: r.firstResponseAt?.toISOString() ?? null, resolved_at: r.resolvedAt?.toISOString() ?? null,
       created_at: r.createdAt.toISOString(), updated_at: r.updatedAt.toISOString(), version: r.version,
     };
@@ -238,6 +241,11 @@ async function applyUpdate(tx: Tx, ctx: MemberContext, ref: string, input: Updat
     if (Object.keys(changes).length) await recordEvent(tx, ctx.workspaceId, current.id, "issue.updated", ctx.actor, { changes });
     if (labelDiff.added.length + labelDiff.removed.length) await recordEvent(tx, ctx.workspaceId, current.id, "issue.labels_changed", ctx.actor, labelDiff);
     await tx.insert(schema.outbox).values({ workspaceId: ctx.workspaceId, type: "issue.updated", payload: { issue_id: current.id, fields: [...Object.keys(changes), ...(reassigned ? ["assignee"] : []), ...(labelDiff.added.length + labelDiff.removed.length ? ["labels"] : [])] } });
+  }
+  // The SLA policy depends on priority, channel and account (tier): re-match when one of them changed (ADR-046).
+  if ("priority" in changes || "account_id" in changes) {
+    const [after] = await tx.select().from(schema.issues).where(eq(schema.issues.id, current.id));
+    await rematchSla(tx, ctx.workspaceId, after!, new Date());
   }
   const [fresh] = await tx.select().from(schema.issues).where(eq(schema.issues.id, current.id));
   return (await toDtos(tx, [fresh!]))[0]!;

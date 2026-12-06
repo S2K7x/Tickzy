@@ -24,6 +24,7 @@ import { issueRoutes } from "./modules/issues/routes.ts";
 import { searchRoutes } from "./modules/search/routes.ts";
 import { registerSecurityHeaders } from "./http/security-headers.ts";
 import { taxonomyRoutes } from "./modules/taxonomy/routes.ts";
+import { slaRoutes } from "./modules/sla/routes.ts";
 import { ingestRoutes } from "./modules/ingest/routes.ts";
 import { emailRoutes } from "./modules/email/routes.ts";
 import { createIngestRegistry, type IngestRegistry } from "./modules/ingest/channel.ts";
@@ -154,6 +155,7 @@ export async function buildApp({ config, database, email, rateLimitStore = new M
   if (widgetBundle) await app.register(widgetFrameRoutes(database.db, widgetBundle));
   await app.register(searchRoutes(database.db));
   await app.register(taxonomyRoutes(database.db));
+  await app.register(slaRoutes(database.db));
   await app.register(viewRoutes(database.db));
   await app.register(emailRoutes(database.db, { inboundDomain: config.INBOUND_EMAIL_DOMAIN, postmarkAccount, operatorDomains: [config.INBOUND_EMAIL_DOMAIN, config.EMAIL_FROM_ADDRESS?.split("@")[1]].filter((d): d is string => !!d) }));
   const realtime = realtimeGateway({

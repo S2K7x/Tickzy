@@ -1,5 +1,6 @@
 import { PRIORITIES, STATUS_CATEGORIES } from "@tickzy/shared";
 import { ROLES, type Role } from "@tickzy/shared/permissions";
+import type { BusinessSchedule } from "@tickzy/shared/sla";
 import { bigserial, bigint, boolean, customType, inet, integer, jsonb, pgTable, primaryKey, text, timestamp } from "drizzle-orm/pg-core";
 
 const customBytea = customType<{ data: Buffer }>({ dataType: () => "bytea" });
@@ -238,6 +239,7 @@ export const issues = pgTable("issues", {
   createdAt: ts("created_at").notNull().defaultNow(),
   updatedAt: ts("updated_at").notNull().defaultNow(),
   version: integer("version").notNull().default(1),
+  slaPolicyId: text("sla_policy_id"),
 });
 
 export const issueLabels = pgTable("issue_labels", {
@@ -419,4 +421,54 @@ export const inboundEvents = pgTable("inbound_events", {
   lastError: text("last_error"),
   receivedAt: ts("received_at").notNull().defaultNow(),
   processedAt: ts("processed_at"),
+});
+
+/** SLA (0025, ADR-046). `definition` is a `BusinessSchedule` from @tickzy/shared/sla (validated before storage). */
+export const businessSchedules = pgTable("business_schedules", {
+  id: text("id").primaryKey(),
+  workspaceId: text("workspace_id").notNull(),
+  name: text("name").notNull(),
+  definition: jsonb("definition").$type<BusinessSchedule>().notNull(),
+  archivedAt: ts("archived_at"),
+  createdAt: ts("created_at").notNull().defaultNow(),
+  updatedAt: ts("updated_at").notNull().defaultNow(),
+});
+
+export const SLA_METRIC_VALUES = ["first_response", "next_response", "follow_up", "resolution"] as const;
+export type SlaPolicyTargetsJson = Partial<Record<(typeof SLA_METRIC_VALUES)[number], { minutes: number; schedule_ids: string[] }>>;
+export interface SlaPolicyConditionsJson { priority?: string[]; channel?: string[]; tier?: string[]; account_ids?: string[] }
+
+export const slaPolicies = pgTable("sla_policies", {
+  id: text("id").primaryKey(),
+  workspaceId: text("workspace_id").notNull(),
+  name: text("name").notNull(),
+  position: integer("position").notNull(),
+  enabled: boolean("enabled").notNull().default(true),
+  conditions: jsonb("conditions").$type<SlaPolicyConditionsJson>().notNull().default({}),
+  targets: jsonb("targets").$type<SlaPolicyTargetsJson>().notNull().default({}),
+  pauseResolutionIn: text("pause_resolution_in", { enum: ["triage", "waiting_on_us", "waiting_on_customer", "blocked"] }).array().notNull().default([]),
+  warnPercent: integer("warn_percent").notNull().default(80),
+  archivedAt: ts("archived_at"),
+  createdAt: ts("created_at").notNull().defaultNow(),
+  updatedAt: ts("updated_at").notNull().defaultNow(),
+});
+
+export const slaTargets = pgTable("sla_targets", {
+  id: text("id").primaryKey(),
+  workspaceId: text("workspace_id").notNull(),
+  issueId: text("issue_id").notNull(),
+  policyId: text("policy_id").notNull(),
+  metric: text("metric", { enum: SLA_METRIC_VALUES }).notNull(),
+  state: text("state", { enum: ["running", "paused", "achieved", "breached", "canceled"] }).notNull(),
+  targetMs: bigint("target_ms", { mode: "number" }).notNull(),
+  scheduleIds: text("schedule_ids").array().notNull().default([]),
+  startedAt: ts("started_at").notNull(),
+  consumedMs: bigint("consumed_ms", { mode: "number" }).notNull().default(0),
+  resumedAt: ts("resumed_at"),
+  dueAt: ts("due_at"),
+  warnAt: ts("warn_at"),
+  warnedAt: ts("warned_at"),
+  finishedAt: ts("finished_at"),
+  createdAt: ts("created_at").notNull().defaultNow(),
+  updatedAt: ts("updated_at").notNull().defaultNow(),
 });
