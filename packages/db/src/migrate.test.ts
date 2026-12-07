@@ -35,6 +35,7 @@ describe("migrations", () => {
       "login_tokens",
       "memberships",
       "messages",
+      "notifications",
       "outbox",
       "saved_views",
       "sending_domains",

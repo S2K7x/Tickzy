@@ -39,6 +39,7 @@ import { installInfo, loadWidgetBundle, registerWidgetHostGuard, widgetFrameRout
 import { widgetRoutes } from "./modules/widget/routes.ts";
 import { fileRoutes, registerFilesHostGuard } from "./modules/attachments/routes.ts";
 import { viewRoutes } from "./modules/views/routes.ts";
+import { notificationRoutes } from "./modules/notifications/routes.ts";
 import { realtimeGateway } from "./modules/realtime/gateway.ts";
 import { messageRoutes } from "./modules/messages/routes.ts";
 import { createDeliveryRegistry, type DeliveryRegistry } from "./modules/messages/delivery.ts";
@@ -157,6 +158,7 @@ export async function buildApp({ config, database, email, rateLimitStore = new M
   await app.register(taxonomyRoutes(database.db));
   await app.register(slaRoutes(database.db));
   await app.register(viewRoutes(database.db));
+  await app.register(notificationRoutes(database.db));
   await app.register(emailRoutes(database.db, { inboundDomain: config.INBOUND_EMAIL_DOMAIN, postmarkAccount, operatorDomains: [config.INBOUND_EMAIL_DOMAIN, config.EMAIL_FROM_ADDRESS?.split("@")[1]].filter((d): d is string => !!d) }));
   const realtime = realtimeGateway({
     db: database.db, pool: database.pool, sessions: auth, allowedOrigins: allowedOrigins(config),

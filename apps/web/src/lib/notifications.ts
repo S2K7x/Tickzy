@@ -1,0 +1,41 @@
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { api } from "./api.ts";
+import { pollUnlessLive } from "./realtime.ts";
+import { SLA_METRIC_LABEL } from "./issues.ts";
+
+/** In-app notifications (T-402b-2, ADR-047): GET /v1/notifications, POST /v1/notifications/read. */
+export interface AppNotification {
+  id: string;
+  type: "sla.warning" | "sla.breached";
+  issue: { id: string; key: string; title: string };
+  data: { metric: string | null; due_at: string | null };
+  created_at: string;
+  read_at: string | null;
+}
+export interface NotificationList { data: AppNotification[]; unread_count: number; next_cursor: string | null }
+
+// Under the issues key: every realtime event (incl. `notification.created`) and issue mutation refreshes the bell.
+const key = (ws: string | null) => ["issues", ws, "notifications"] as const;
+
+export function useNotifications(ws: string | null) {
+  return useQuery({
+    queryKey: key(ws),
+    queryFn: () => api<NotificationList>("/v1/notifications?limit=30", { workspaceId: ws }),
+    enabled: !!ws,
+    refetchInterval: pollUnlessLive(60_000),
+  });
+}
+
+export function useMarkRead(ws: string | null) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (body: { ids: string[] } | { all: true }) => api<{ updated: number }>("/v1/notifications/read", { method: "POST", body, workspaceId: ws }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: key(ws) }),
+  });
+}
+
+/** One line saying what happened, e.g. "SLA breached · first response". */
+export function notificationHeadline(n: Pick<AppNotification, "type" | "data">): string {
+  const metric = (n.data.metric && SLA_METRIC_LABEL[n.data.metric]) || "target";
+  return n.type === "sla.breached" ? `SLA breached · ${metric}` : `SLA due soon · ${metric}`;
+}

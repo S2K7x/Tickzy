@@ -31,6 +31,7 @@ export const HourglassIcon = ({ size, ...p }: P) => (<svg {...base(size)} {...p}
 export const CheckCircleIcon = ({ size, ...p }: P) => (<svg {...base(size)} {...p}><circle cx="12" cy="12" r="9" /><path d="m8 12 3 3 5-6" /></svg>);
 export const ZapIcon = ({ size, ...p }: P) => (<svg {...base(size)} {...p}><path d="M13 3 4 14h7l-1 7 9-11h-7z" /></svg>);
 export const MoreIcon = ({ size, ...p }: P) => (<svg {...base(size)} {...p}><circle cx="12" cy="5" r="1" /><circle cx="12" cy="12" r="1" /><circle cx="12" cy="19" r="1" /></svg>);
+export const BellIcon = ({ size, ...p }: P) => (<svg {...base(size)} {...p}><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9" /><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0" /></svg>);
 
 export function Logo({ size = 30 }: { size?: number }) {
   return (

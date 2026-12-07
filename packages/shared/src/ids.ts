@@ -33,6 +33,7 @@ export const ID_PREFIXES = {
   businessSchedule: "bsc",
   slaPolicy: "slp",
   slaTarget: "slt",
+  notification: "ntf",
   request: "req",
 } as const;
 

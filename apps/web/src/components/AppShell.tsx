@@ -3,6 +3,7 @@ import { Link, Outlet, useNavigate, useRouterState } from "@tanstack/react-route
 import { NAV, type NavItem } from "./nav.ts";
 import { ChevronDownIcon, KeyboardIcon, Logo, LogoutIcon, MenuIcon, MoonIcon, PanelIcon, PlusIcon, SearchIcon, SunIcon } from "./icons.tsx";
 import type { Theme } from "../theme.ts";
+import { NotificationsMenu } from "./NotificationsMenu.tsx";
 import type { SessionUser, WorkspaceMembership } from "../lib/api.ts";
 import { useIssueStats } from "../lib/issues.ts";
 import { RealtimeProvider } from "../lib/realtime.ts";
@@ -217,6 +218,7 @@ function TopBar({ theme, onToggleTheme, user, workspaceName, workspaces, current
         <button type="button" onClick={onNewIssue} aria-label="New issue" title="New issue (c)" className={iconBtn}>
           <PlusIcon size={18} />
         </button>
+        <NotificationsMenu workspaceId={currentWorkspaceId} className={iconBtn} />
         <Menu label="Account menu" trigger={<><span className="sr-only">Account menu</span><Avatar name={displayName(user)} size={38} /></>}>
           {(close) => (
             <>

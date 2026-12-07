@@ -472,3 +472,18 @@ export const slaTargets = pgTable("sla_targets", {
   createdAt: ts("created_at").notNull().defaultNow(),
   updatedAt: ts("updated_at").notNull().defaultNow(),
 });
+
+/** In-app notifications (T-402b-2, 0027, ADR-047): personal to their recipient (RLS on app_user_id()). */
+export const NOTIFICATION_TYPES = ["sla.warning", "sla.breached"] as const;
+export type NotificationType = (typeof NOTIFICATION_TYPES)[number];
+export const notifications = pgTable("notifications", {
+  id: text("id").primaryKey(),
+  workspaceId: text("workspace_id").notNull(),
+  userId: text("user_id").notNull(),
+  type: text("type", { enum: NOTIFICATION_TYPES }).notNull(),
+  issueId: text("issue_id").notNull(),
+  data: jsonb("data").$type<Record<string, unknown>>().notNull().default({}),
+  dedupeKey: text("dedupe_key").notNull(),
+  createdAt: ts("created_at").notNull().defaultNow(),
+  readAt: ts("read_at"),
+});

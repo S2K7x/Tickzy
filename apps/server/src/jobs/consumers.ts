@@ -12,6 +12,7 @@ import type { SlackApi } from "../lib/slack-api.ts";
 import type { Vault } from "../lib/vault.ts";
 import { postTriageThread } from "../modules/slack/triage.ts";
 import type { EmailTransport } from "../lib/email.ts";
+import { notifySlaEvent } from "../modules/notifications/service.ts";
 import { notifyUnseenReplies, WIDGET_NOTIFY_DELAY_MS, widgetReplyToCheck } from "../modules/widget/notify.ts";
 
 /** Job payload produced by the outbox relay. */
@@ -29,6 +30,7 @@ export const SCAN_ATTACHMENT_QUEUE = "scan-attachment";
 export const SLACK_TRIAGE_QUEUE = "slack-triage";
 export const WIDGET_REPLY_QUEUE = "widget-reply";
 export const WIDGET_NOTIFY_QUEUE = "widget-notify";
+export const NOTIFY_QUEUE = "notify";
 
 /**
  * Central registry of event subscriptions and their consumers. Modules add entries here as they are built
@@ -42,7 +44,9 @@ export function registerConsumers(deps: { database: Database; queue: JobQueue; c
     .subscribe("inbound.received", PROCESS_INBOUND_QUEUE)
     .subscribe("attachment.received", SCAN_ATTACHMENT_QUEUE)
     .subscribe("issue.created", SLACK_TRIAGE_QUEUE)
-    .subscribe("message.delivered", WIDGET_REPLY_QUEUE);
+    .subscribe("message.delivered", WIDGET_REPLY_QUEUE)
+    .subscribe("sla.warning", NOTIFY_QUEUE)
+    .subscribe("sla.breached", NOTIFY_QUEUE);
   return {
     subscriptions,
     async start() {
@@ -76,6 +80,10 @@ export function registerConsumers(deps: { database: Database; queue: JobQueue; c
         if (!conversationId) return;
         await deps.queue.send(WIDGET_NOTIFY_QUEUE, { workspace_id: job.data.workspace_id, conversation_id: conversationId },
           { startAfter: Date.now() + (deps.widgetEmail.delayMs ?? WIDGET_NOTIFY_DELAY_MS) });
+      }, { concurrency: 2 });
+      // T-402b-2: SLA warnings and breaches → in-app notifications for the people who own the issue (ADR-047).
+      await deps.queue.work<OutboxJob>(NOTIFY_QUEUE, async (job) => {
+        await notifySlaEvent(deps.database.db, { workspaceId: job.data.workspace_id, type: job.data.type, payload: job.data.payload });
       }, { concurrency: 2 });
       await deps.queue.work<{ workspace_id: string; conversation_id: string }>(WIDGET_NOTIFY_QUEUE, async (job) => {
         if (!deps.widgetEmail) return;

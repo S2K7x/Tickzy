@@ -109,3 +109,5 @@ erDiagram
 
 ## 4. Data lifecycle
 Retention settings per workspace (messages, attachments, raw events: default raw 30 days); GDPR erasure job (contact → redact messages, delete identities); export job (JSON/CSV per workspace, excluding raw Slack payloads beyond what is the customer's own records — legal review).
+
+0027 (T-402b-2, ADR-047): `notifications` — id `ntf_`, workspace_id, user_id (cascade), type (`sla.warning`, `sla.breached`), issue_id (cascade), data jsonb (≤ 1 KB: metric, due_at, target_id), dedupe_key, created_at, read_at; UNIQUE (workspace_id, user_id, dedupe_key); indexes (workspace_id, user_id, id DESC), unread partial, (workspace_id, issue_id). RLS forced: SELECT/UPDATE only your own rows (`user_id = app_user_id()`), INSERT by tenant; app role may update `read_at` only, no DELETE.
