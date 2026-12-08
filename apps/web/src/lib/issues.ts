@@ -3,7 +3,7 @@ import type { Priority, StatusCategory } from "@tickzy/shared/lifecycle";
 import { api } from "./api.ts";
 import { pollUnlessLive } from "./realtime.ts";
 import { SYSTEM_VIEWS, type SystemViewId } from "@tickzy/shared/views";
-import type { SlaMetric } from "@tickzy/shared/sla";
+import { SLA_METRIC_LABEL, type SlaMetric } from "@tickzy/shared/sla";
 
 /** Issues API client (api-spec §1, T-204/T-205). */
 export interface Issue {
@@ -246,7 +246,7 @@ export function relativeTime(iso: string, now: Date = new Date()): string {
 }
 
 /** SLA metric names (ADR-045). */
-export const SLA_METRIC_LABEL: Record<string, string> = { first_response: "first response", next_response: "next response", follow_up: "follow-up", resolution: "resolution" };
+export { SLA_METRIC_LABEL };
 
 /** Human sentence for a timeline event — every automatic change says why (ux-spec §2.5). */
 const REASONS: Record<string, string> = {

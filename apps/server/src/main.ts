@@ -76,6 +76,8 @@ if (roleArg === "worker" || roleArg === "all") {
     ingest,
     files: fileStore ? { store: fileStore, scanner } : null,
     slack: slackApi && vault ? { api: slackApi, vault, appOrigin: new URL(config.APP_ORIGIN).origin } : null,
+    // SLA notification emails (T-402b-3a, ADR-048): from the operator sender, links back to the app.
+    notifyEmail: { email: emailTransport, appOrigin: new URL(config.APP_ORIGIN).origin },
     widgetEmail: config.WIDGET_ORIGIN ? { email: emailTransport, widgetOrigin: new URL(config.WIDGET_ORIGIN).origin, ...(config.WIDGET_EMAIL_DELAY_SECONDS !== undefined ? { delayMs: config.WIDGET_EMAIL_DELAY_SECONDS * 1000 } : {}) } : null,
     inboundRetentionDays: config.INBOUND_RETENTION_DAYS,
     log: (msg, err) => app.log.error({ err }, msg),

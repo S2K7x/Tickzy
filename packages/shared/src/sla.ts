@@ -174,6 +174,8 @@ export const isOpenAt = (calendar: Calendar, at: number): boolean => businessMsB
 // ── Timers ──────────────────────────────────────────────────────────────────────────────────────────────────────
 export const SLA_METRICS = ["first_response", "next_response", "follow_up", "resolution"] as const;
 export type SlaMetric = (typeof SLA_METRICS)[number];
+/** Lower-case names for sentences ("SLA breached · first response"); one source for the web app and emails. */
+export const SLA_METRIC_LABEL: Record<string, string> = { first_response: "first response", next_response: "next response", follow_up: "follow-up", resolution: "resolution" };
 export const SLA_STATES = ["running", "paused", "achieved", "breached", "canceled"] as const;
 export type SlaState = (typeof SLA_STATES)[number];
 

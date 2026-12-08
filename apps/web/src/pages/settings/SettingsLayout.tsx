@@ -6,6 +6,7 @@ const SECTIONS = [
   { to: "/settings/email", label: "Email" },
   { to: "/settings/widget", label: "Chat widget" },
   { to: "/settings/api-tokens", label: "API tokens" },
+  { to: "/settings/notifications", label: "Notifications" },
 ] as const;
 
 const LATER = [

@@ -1,10 +1,14 @@
 import type { FastifyInstance } from "fastify";
 import type { ZodTypeProvider } from "fastify-type-provider-zod";
 import { z } from "zod";
+import { AppError } from "@tickzy/shared";
 import { SLA_METRICS } from "@tickzy/shared/sla";
 import { NOTIFICATION_TYPES, type Db } from "@tickzy/db";
 import { requireMember, WorkspaceHeader } from "../../http/auth.ts";
 import { createNotificationsService, NOTIFICATIONS_PAGE } from "./service.ts";
+import { unsubscribeSlaEmails } from "./email.ts";
+
+const Preferences = z.object({ email_sla: z.boolean(), email: z.string() });
 
 const NotificationId = z.string().regex(/^ntf_[0-9A-HJKMNP-TV-Z]{26}$/);
 const Notification = z.object({
@@ -37,5 +41,26 @@ export function notificationRoutes(db: Db) {
         response: { 200: z.object({ updated: z.number() }) },
       },
     }, async (req) => service.markRead(await requireMember(db, req, "issues:read"), req.body));
+    // Your delivery choices in this workspace (T-402b-3a, ADR-048). Personal: no admin can change them for you.
+    r.get("/v1/notification-preferences", {
+      schema: { tags: ["notifications"], summary: "Your notification delivery choices in this workspace", headers: WorkspaceHeader, response: { 200: Preferences } },
+    }, async (req) => service.preferences(await requireMember(db, req, "issues:read")));
+    r.patch("/v1/notification-preferences", {
+      schema: {
+        tags: ["notifications"], summary: "Change your notification delivery choices in this workspace", headers: WorkspaceHeader,
+        body: z.object({ email_sla: z.boolean() }).strict(), response: { 200: Preferences },
+      },
+    }, async (req) => service.setPreferences(await requireMember(db, req, "issues:read"), req.body));
+    // One-click unsubscribe from an SLA email, without signing in: the random token is the capability.
+    r.post("/v1/notification-preferences/unsubscribe", {
+      schema: {
+        tags: ["notifications"], summary: "Stop SLA emails using the link from one (no sign-in)", security: [],
+        body: z.object({ workspace_id: z.string().max(40), token: z.string().max(64) }).strict(),
+        response: { 200: z.object({ unsubscribed: z.literal(true) }) },
+      },
+    }, async (req) => {
+      if (!(await unsubscribeSlaEmails(db, req.body.workspace_id, req.body.token))) throw new AppError("not_found", "This unsubscribe link is not valid");
+      return { unsubscribed: true as const };
+    });
   };
 }

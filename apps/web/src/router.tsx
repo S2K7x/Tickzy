@@ -20,10 +20,12 @@ import { ApiTokens } from "./pages/settings/ApiTokens.tsx";
 import { EmailSettings } from "./pages/settings/EmailSettings.tsx";
 import { SlackSettings } from "./pages/settings/SlackSettings.tsx";
 import { WidgetSettings } from "./pages/settings/WidgetSettings.tsx";
+import { NotificationSettings } from "./pages/settings/NotificationSettings.tsx";
+import { Unsubscribe } from "./pages/Unsubscribe.tsx";
 import { useCurrentWorkspace, useSession, useSignOut } from "./lib/session.ts";
 import { useTheme } from "./theme.ts";
 
-const PUBLIC_PATHS = new Set(["/sign-in", "/auth/verify", "/invite"]);
+const PUBLIC_PATHS = new Set(["/sign-in", "/auth/verify", "/invite", "/unsubscribe"]);
 
 function FullScreenMessage({ title, children }: { title: string; children?: React.ReactNode }) {
   return (
@@ -54,7 +56,8 @@ function Root() {
   const isPublic = PUBLIC_PATHS.has(pathname);
   if (!data) return isPublic ? <Outlet /> : <Navigate to="/sign-in" replace />;
   if (pathname === "/sign-in") return <Navigate to="/" replace />;
-  if (pathname === "/auth/verify" || pathname === "/invite") return <Outlet />; // invite works with or without a workspace
+  // invite and unsubscribe work with or without a workspace
+  if (pathname === "/auth/verify" || pathname === "/invite" || pathname === "/unsubscribe") return <Outlet />;
   if (data.workspaces.length === 0) return pathname === "/onboarding" ? <Outlet /> : <Navigate to="/onboarding" replace />;
   if (pathname === "/onboarding") return <Outlet />; // creating an additional workspace
   return (
@@ -111,6 +114,7 @@ const routeTree = rootRoute.addChildren([
     createRoute({ getParentRoute: () => settingsRoute, path: "email", component: EmailSettings }),
     createRoute({ getParentRoute: () => settingsRoute, path: "slack", component: SlackSettings }),
     createRoute({ getParentRoute: () => settingsRoute, path: "widget", component: WidgetSettings }),
+    createRoute({ getParentRoute: () => settingsRoute, path: "notifications", component: NotificationSettings }),
   ]),
   createRoute({
     getParentRoute: () => rootRoute,
@@ -122,6 +126,7 @@ const routeTree = rootRoute.addChildren([
     }),
   }),
   page("/invite", Invite),
+  page("/unsubscribe", Unsubscribe),
   createRoute({ getParentRoute: () => rootRoute, path: "/search", component: SearchPage,
     validateSearch: (s: Record<string, unknown>): { q?: string } => (typeof s.q === "string" && s.q.trim() ? { q: s.q.slice(0, 500) } : {}) }),
   page("/auth/verify", VerifyLink),

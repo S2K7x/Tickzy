@@ -3,6 +3,7 @@ import { AppError, newId } from "@tickzy/shared";
 import { SLA_METRICS, type SlaMetric } from "@tickzy/shared/sla";
 import { schema, withWorkspace, type Db, type NotificationType, type Tx } from "@tickzy/db";
 import type { MemberContext } from "../../http/auth.ts";
+import { preferencesOf } from "./email.ts";
 
 /**
  * In-app notifications (T-402b-2, FR-5.4, ADR-047). The worker turns announcements (today: SLA warnings and
@@ -64,18 +65,20 @@ export async function notifySlaEvent(db: Db, ev: { workspaceId: string; type: st
       .from(schema.issues).where(eq(schema.issues.id, issueId));
     if (!issue || issue.statusCategory === "ignored") return 0;
     const users = await slaRecipients(tx, issue);
-    let created = 0;
+    const created: { id: string; user_id: string }[] = [];
     for (const userId of users) {
       // No RETURNING: the worker has no user context, and returned rows would have to pass the personal SELECT policy.
+      const id = newId("notification");
       const r = await tx.insert(schema.notifications).values({
-        id: newId("notification"), workspaceId: ev.workspaceId, userId, type, issueId,
+        id, workspaceId: ev.workspaceId, userId, type, issueId,
         data: { metric, due_at: dueAt, target_id: targetId }, dedupeKey: `${type}:${targetId}`,
       }).onConflictDoNothing();
-      created += r.rowCount ?? 0;
+      if (r.rowCount) created.push({ id, user_id: userId });
     }
-    // Open apps refresh their bell (realtime, ids only; each member then reads only their own rows).
-    if (created) await tx.insert(schema.outbox).values({ workspaceId: ev.workspaceId, type: "notification.created", payload: { issue_id: issueId } });
-    return created;
+    // Open apps refresh their bell (realtime forwards the type and issue id only; each member then reads only their own
+    // rows). The email consumer (ADR-048) takes the new rows from the same event.
+    if (created.length) await tx.insert(schema.outbox).values({ workspaceId: ev.workspaceId, type: "notification.created", payload: { issue_id: issueId, notifications: created } });
+    return created.length;
   });
 }
 
@@ -109,6 +112,21 @@ export function createNotificationsService(db: Db) {
         unread_count: count?.c ?? 0,
         next_cursor: rows.length > limit ? page[page.length - 1]!.n.id : null,
       };
+    }),
+    /** Your delivery choices in this workspace (created with defaults on first read). */
+    preferences: (ctx: MemberContext) => withWorkspace(db, ctx, async (tx) => {
+      const userId = requireUser(ctx);
+      const p = await preferencesOf(tx, ctx.workspaceId, userId);
+      const [u] = await tx.select({ email: schema.users.email }).from(schema.users).where(eq(schema.users.id, userId));
+      return { email_sla: p.emailSla, email: u?.email ?? "" };
+    }),
+    setPreferences: (ctx: MemberContext, input: { email_sla: boolean }) => withWorkspace(db, ctx, async (tx) => {
+      const userId = requireUser(ctx);
+      await preferencesOf(tx, ctx.workspaceId, userId);
+      const p = schema.notificationPreferences;
+      await tx.update(p).set({ emailSla: input.email_sla, updatedAt: new Date() }).where(and(eq(p.workspaceId, ctx.workspaceId), eq(p.userId, userId)));
+      const [u] = await tx.select({ email: schema.users.email }).from(schema.users).where(eq(schema.users.id, userId));
+      return { email_sla: input.email_sla, email: u?.email ?? "" };
     }),
     /** Marks the given notifications (or all of yours) read. Others' ids are silently out of reach (RLS). */
     markRead: (ctx: MemberContext, input: { ids?: string[] | undefined; all?: boolean | undefined }) => withWorkspace(db, ctx, async (tx) => {

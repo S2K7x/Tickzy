@@ -14,7 +14,7 @@ Every strategy commitment must map to at least one requirement and task. ⬜ not
 | Module 3 Views: system + saved (personal/shared), live counts | FR-3.7 | T-209a ✅ (system views), T-211 ✅ (saved views, RLS-private personal views, shared views live for the team, ⌘K) | ✅ |
 | Module 3 Speed, keyboard, realtime, collision | FR-3.9, 3.11, NFR-1 | T-209a ✅ (keyboard j/k/r/n/e/Esc, optimistic edits), T-208 ✅ (live updates, presence/typing collision), T-209b ✅ (filters, bulk actions FR-3.10, team/label editing FR-3.3, ⌘K palette + a/s/p/l, virtualised queue: 24 rows in the DOM for 261 issues) | ✅ (SLA pills with T-403) |
 | Module 4 Accounts-centric model | FR-4.1–4.3 | T-201 ✅ (schema), T-203 ✅ (API + identity resolution), T-210 ✅ (accounts list + profile, contacts, inbox account filter) | ✅ (health signals with M4) |
-| Module 5 SLA (all metrics on all plans) | FR-5.1–5.4 | T-401 ✅ (engine, ADR-045) · T-402a ✅ (persistence, checker, settings API — ADR-046) · T-402b-1 ✅ (Breaching view, SLA-due sort, pills) · T-402b-2 ✅ (in-app notifications, ADR-047) · T-402b-3, T-403 | 🟡 |
+| Module 5 SLA (all metrics on all plans) | FR-5.1–5.4 | T-401 ✅ (engine, ADR-045) · T-402a ✅ (persistence, checker, settings API — ADR-046) · T-402b-1 ✅ (Breaching view, SLA-due sort, pills) · T-402b-2 ✅ (in-app notifications, ADR-047) · T-402b-3a ✅ (SLA emails + unsubscribe, ADR-048) · T-402b-3b (Slack), T-403 | 🟡 |
 | Module 5 Routing basic | FR-3.4 | T-404 | ⬜ |
 | Module 6 Built-in automations (MVP) | FR-6 MVP | T-404 | ⬜ |
 | Module 7 AI copilot (triage, summary, drafts w/ citations, similar, AI log, caps) | FR-7.1–7.6 | T-501–T-507 | ⬜ |

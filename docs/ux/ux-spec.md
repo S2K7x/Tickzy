@@ -122,6 +122,8 @@ Standard two-column settings (nav left, form right) with sticky save bar. Key sc
 1) Create workspace (name, issue prefix) → 2) Connect Slack (OAuth) and pick channels (bulk select customer channels, set triage channel) → 3) Connect email (forwarding address + verify) → 4) Invite team → 5) Business hours & default SLA template → 6) "Send a test message" checklist. Target <30 min (strategy metric).
 _Built (T-309): steps 1–4 — step 1 at `/onboarding`, steps 2–4 at `/setup` (`?step=slack|email|team`), reusing the Settings panels; every step skippable; state from the API. Steps 5 (business hours/SLA, M4) and 6 (test-message checklist) are not built; the Overview checklist marks SLAs "Available in M4"._
 
+_Built (T-402b-3a): **Settings › Notifications** — personal, every member: in-app always on; "Email me SLA warnings and breaches" checkbox (saves at once, shows the address, status message); viewers told they receive none; Slack shown as "Not available yet". Public **/unsubscribe** page from SLA emails: confirm card ("Stop SLA emails?") — nothing changes until the button is pressed; then "SLA emails stopped" with a link to the settings._
+
 ## 4. Key workflows (happy paths & edge cases)
 | ID | Workflow | Steps | Edge cases |
 |---|---|---|---|

@@ -18,7 +18,7 @@ export interface Worker {
 }
 
 /** The `worker` process role (architecture §3): outbox relay + job consumers. */
-export async function startWorker(deps: { database: Database; queue: JobQueue; channels: DeliveryRegistry; ingest?: IngestRegistry; files?: { store: ObjectStore; scanner: Scanner | null } | null; slack?: { api: SlackApi; vault: Vault; appOrigin: string } | null; widgetEmail?: { email: EmailTransport; widgetOrigin: string; delayMs?: number } | null; inboundRetentionDays?: number; log: (msg: string, err?: unknown) => void; pollMs?: number }): Promise<Worker> {
+export async function startWorker(deps: { database: Database; queue: JobQueue; channels: DeliveryRegistry; ingest?: IngestRegistry; files?: { store: ObjectStore; scanner: Scanner | null } | null; slack?: { api: SlackApi; vault: Vault; appOrigin: string } | null; widgetEmail?: { email: EmailTransport; widgetOrigin: string; delayMs?: number } | null; notifyEmail?: { email: EmailTransport; appOrigin: string } | null; inboundRetentionDays?: number; log: (msg: string, err?: unknown) => void; pollMs?: number }): Promise<Worker> {
   await deps.queue.start();
   const consumers = registerConsumers(deps);
   await consumers.start();

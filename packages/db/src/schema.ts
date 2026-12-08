@@ -486,4 +486,14 @@ export const notifications = pgTable("notifications", {
   dedupeKey: text("dedupe_key").notNull(),
   createdAt: ts("created_at").notNull().defaultNow(),
   readAt: ts("read_at"),
+  emailedAt: ts("emailed_at"),
 });
+
+/** Per-member, per-workspace delivery choices (T-402b-3a, 0028, ADR-048): personal by RLS. */
+export const notificationPreferences = pgTable("notification_preferences", {
+  workspaceId: text("workspace_id").notNull(),
+  userId: text("user_id").notNull(),
+  emailSla: boolean("email_sla").notNull().default(true),
+  unsubscribeToken: text("unsubscribe_token").notNull(),
+  updatedAt: ts("updated_at").notNull().defaultNow(),
+}, (t) => [primaryKey({ columns: [t.workspaceId, t.userId] })]);

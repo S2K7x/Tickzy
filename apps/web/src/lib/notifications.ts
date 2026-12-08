@@ -39,3 +39,23 @@ export function notificationHeadline(n: Pick<AppNotification, "type" | "data">):
   const metric = (n.data.metric && SLA_METRIC_LABEL[n.data.metric]) || "target";
   return n.type === "sla.breached" ? `SLA breached · ${metric}` : `SLA due soon · ${metric}`;
 }
+
+/** Your delivery choices in the current workspace (T-402b-3a, ADR-048). */
+export interface NotificationPreferences { email_sla: boolean; email: string }
+const prefsKey = (ws: string | null) => ["notification-preferences", ws] as const;
+
+export function useNotificationPreferences(ws: string | null) {
+  return useQuery({
+    queryKey: prefsKey(ws),
+    queryFn: () => api<NotificationPreferences>("/v1/notification-preferences", { workspaceId: ws }),
+    enabled: !!ws,
+  });
+}
+
+export function useSetNotificationPreferences(ws: string | null) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (body: { email_sla: boolean }) => api<NotificationPreferences>("/v1/notification-preferences", { method: "PATCH", body, workspaceId: ws }),
+    onSuccess: (data) => qc.setQueryData(prefsKey(ws), data),
+  });
+}
