@@ -1,17 +1,55 @@
+import { Link } from "@tanstack/react-router";
 import { errorMessage } from "../../lib/api.ts";
 import { useCurrentWorkspace, useSession } from "../../lib/session.ts";
-import { useNotificationPreferences, useSetNotificationPreferences } from "../../lib/notifications.ts";
+import { useNotificationPreferences, useSetNotificationPreferences, type NotificationPreferences } from "../../lib/notifications.ts";
 
 const card = "flex flex-col gap-3 rounded-2xl border border-line bg-surface p-5";
 
-/** Settings › Notifications (T-402b-3a, FR-5.4, ADR-048): your own delivery choices in this workspace. */
+type Channel = "email_sla" | "slack_sla";
+const SAVED: Record<Channel, [string, string]> = { email_sla: ["SLA emails are on.", "SLA emails are off."], slack_sla: ["SLA messages in Slack are on.", "SLA messages in Slack are off."] };
+
+/** One delivery choice that saves at once; each channel has its own pending/saved state. */
+function Toggle({ ws, prefs, channel, label, hint }: { ws: string | null; prefs: NotificationPreferences; channel: Channel; label: string; hint: string }) {
+  const save = useSetNotificationPreferences(ws);
+  const pending = save.isPending && save.variables && channel in save.variables ? (save.variables as Record<Channel, boolean>)[channel] : null;
+  return (
+    <>
+      <label className="flex items-start gap-3 text-sm">
+        <input
+          type="checkbox"
+          className="mt-1 h-4 w-4 accent-[var(--accent)]"
+          checked={pending ?? prefs[channel]}
+          disabled={save.isPending}
+          onChange={(e) => save.mutate(channel === "email_sla" ? { email_sla: e.target.checked } : { slack_sla: e.target.checked })}
+          aria-labelledby={`ntf-${channel}-label`}
+          aria-describedby={`ntf-${channel}-hint`}
+        />
+        <span className="flex flex-col gap-0.5">
+          <span id={`ntf-${channel}-label`} className="font-medium">{label}</span>
+          <span id={`ntf-${channel}-hint`} className="text-[13px] text-muted">{hint}</span>
+        </span>
+      </label>
+      <div aria-live="polite" className="empty:hidden">
+        {save.isSuccess && <p role="status" className="m-0 text-sm text-success">{SAVED[channel][save.data[channel] ? 0 : 1]}</p>}
+        {save.isError && <p role="alert" className="m-0 text-sm text-danger">{errorMessage(save.error)}</p>}
+      </div>
+    </>
+  );
+}
+
+/** Settings › Notifications (T-402b-3a/3b, FR-5.4, ADR-048/049): your own delivery choices in this workspace. */
 export function NotificationSettings() {
   const session = useSession();
   const { current } = useCurrentWorkspace(session.data);
   const wsId = current?.workspace_id ?? null;
   const prefs = useNotificationPreferences(wsId);
-  const save = useSetNotificationPreferences(wsId);
   const viewer = current?.role === "viewer";
+  const admin = current?.role === "admin";
+  const state = prefs.isPending ? (
+    <p role="status" className="m-0 text-sm text-muted">Loading…</p>
+  ) : prefs.isError ? (
+    <p role="alert" className="m-0 text-sm text-danger">{errorMessage(prefs.error)}</p>
+  ) : null;
 
   return (
     <div className="flex flex-col gap-5">
@@ -29,35 +67,25 @@ export function NotificationSettings() {
       </section>
       <section className={card} aria-labelledby="ntf-email">
         <h3 id="ntf-email" className="m-0 text-[15px] font-semibold">Email</h3>
-        {prefs.isPending ? (
-          <p role="status" className="m-0 text-sm text-muted">Loading…</p>
-        ) : prefs.isError ? (
-          <p role="alert" className="m-0 text-sm text-danger">{errorMessage(prefs.error)}</p>
-        ) : (
-          <label className="flex items-start gap-3 text-sm">
-            <input
-              type="checkbox"
-              className="mt-1 h-4 w-4 accent-[var(--accent)]"
-              checked={save.isPending && save.variables ? save.variables.email_sla : prefs.data.email_sla}
-              disabled={save.isPending}
-              onChange={(e) => save.mutate({ email_sla: e.target.checked })}
-              aria-labelledby="ntf-email-label"
-              aria-describedby="ntf-email-hint"
-            />
-            <span className="flex flex-col gap-0.5">
-              <span id="ntf-email-label" className="font-medium">Email me SLA warnings and breaches</span>
-              <span id="ntf-email-hint" className="text-[13px] text-muted">Sent to {prefs.data.email}. Every email has a link to stop them.</span>
-            </span>
-          </label>
-        )}
-        <div aria-live="polite" className="empty:hidden">
-          {save.isSuccess && <p role="status" className="m-0 text-sm text-success">{save.data.email_sla ? "SLA emails are on." : "SLA emails are off."}</p>}
-          {save.isError && <p role="alert" className="m-0 text-sm text-danger">{errorMessage(save.error)}</p>}
-        </div>
+        {state ?? (prefs.data && (
+          <Toggle ws={wsId} prefs={prefs.data} channel="email_sla" label="Email me SLA warnings and breaches"
+            hint={`Sent to ${prefs.data.email}. Every email has a link to stop them.`} />
+        ))}
       </section>
       <section className={card} aria-labelledby="ntf-slack">
         <h3 id="ntf-slack" className="m-0 text-[15px] font-semibold">Slack</h3>
-        <p className="m-0 text-sm text-muted">Not available yet: SLA alerts in Slack are being built.</p>
+        {state ?? (prefs.data && (prefs.data.slack_connected ? (
+          <>
+            <Toggle ws={wsId} prefs={prefs.data} channel="slack_sla" label="Message me in Slack about SLA warnings and breaches"
+              hint={`A direct message from the Tickzy app to your Slack account with the address ${prefs.data.email}. Nothing is sent if that Slack workspace has no account with this address.`} />
+            <p className="m-0 text-[13px] text-muted">Issues with a triage thread also get a short note in that thread, for everyone in the triage channel.</p>
+          </>
+        ) : (
+          <p className="m-0 text-sm text-muted">
+            Slack isn't connected to {current?.name ?? "this workspace"}.{" "}
+            {admin ? <Link to="/settings/slack" className="font-semibold text-accent-fg underline underline-offset-2">Connect Slack</Link> : "An admin can connect it in Settings."}
+          </p>
+        )))}
       </section>
     </div>
   );

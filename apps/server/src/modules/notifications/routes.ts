@@ -8,7 +8,7 @@ import { requireMember, WorkspaceHeader } from "../../http/auth.ts";
 import { createNotificationsService, NOTIFICATIONS_PAGE } from "./service.ts";
 import { unsubscribeSlaEmails } from "./email.ts";
 
-const Preferences = z.object({ email_sla: z.boolean(), email: z.string() });
+const Preferences = z.object({ email_sla: z.boolean(), slack_sla: z.boolean(), email: z.string(), slack_connected: z.boolean() });
 
 const NotificationId = z.string().regex(/^ntf_[0-9A-HJKMNP-TV-Z]{26}$/);
 const Notification = z.object({
@@ -48,7 +48,9 @@ export function notificationRoutes(db: Db) {
     r.patch("/v1/notification-preferences", {
       schema: {
         tags: ["notifications"], summary: "Change your notification delivery choices in this workspace", headers: WorkspaceHeader,
-        body: z.object({ email_sla: z.boolean() }).strict(), response: { 200: Preferences },
+        body: z.object({ email_sla: z.boolean().optional(), slack_sla: z.boolean().optional() }).strict()
+          .refine((b) => b.email_sla !== undefined || b.slack_sla !== undefined, { message: "Nothing to change" }),
+        response: { 200: Preferences },
       },
     }, async (req) => service.setPreferences(await requireMember(db, req, "issues:read"), req.body));
     // One-click unsubscribe from an SLA email, without signing in: the random token is the capability.

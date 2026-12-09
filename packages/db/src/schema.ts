@@ -385,6 +385,17 @@ export const issueSlackThreads = pgTable("issue_slack_threads", {
   postedAt: ts("posted_at"),
 }, (t) => [primaryKey({ columns: [t.workspaceId, t.issueId] })]);
 
+/** SLA notices posted into an issue's triage thread (0029, ADR-049): one per announcement; go with the thread. */
+export const issueSlackNotices = pgTable("issue_slack_notices", {
+  workspaceId: text("workspace_id").notNull(),
+  issueId: text("issue_id").notNull(),
+  dedupeKey: text("dedupe_key").notNull(),
+  state: text("state", { enum: ["posted", "skipped"] }).notNull(),
+  detail: text("detail"),
+  messageTs: text("message_ts"),
+  createdAt: ts("created_at").notNull().defaultNow(),
+}, (t) => [primaryKey({ columns: [t.workspaceId, t.dedupeKey] })]);
+
 /** Chat widget visitors (0021, ADR-043): token stored as a hash; external_user_id only when host-signed. */
 export const widgetVisitors = pgTable("widget_visitors", {
   id: text("id").primaryKey(),
@@ -487,6 +498,7 @@ export const notifications = pgTable("notifications", {
   createdAt: ts("created_at").notNull().defaultNow(),
   readAt: ts("read_at"),
   emailedAt: ts("emailed_at"),
+  slackSentAt: ts("slack_sent_at"),
 });
 
 /** Per-member, per-workspace delivery choices (T-402b-3a, 0028, ADR-048): personal by RLS. */
@@ -494,6 +506,7 @@ export const notificationPreferences = pgTable("notification_preferences", {
   workspaceId: text("workspace_id").notNull(),
   userId: text("user_id").notNull(),
   emailSla: boolean("email_sla").notNull().default(true),
+  slackSla: boolean("slack_sla").notNull().default(true),
   unsubscribeToken: text("unsubscribe_token").notNull(),
   updatedAt: ts("updated_at").notNull().defaultNow(),
 }, (t) => [primaryKey({ columns: [t.workspaceId, t.userId] })]);

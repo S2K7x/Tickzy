@@ -117,8 +117,8 @@ describe("SLA notification emails (FR-5.4)", () => {
   });
 
   it("a member turns SLA emails off and on in this workspace only; in-app notifications continue", async () => {
-    expect((await api("GET", "/v1/notification-preferences", bob)).json()).toEqual({ email_sla: true, email: "bob@example.com" });
-    expect((await api("PATCH", "/v1/notification-preferences", bob, { email_sla: false })).json()).toEqual({ email_sla: false, email: "bob@example.com" });
+    expect((await api("GET", "/v1/notification-preferences", bob)).json()).toEqual({ email_sla: true, slack_sla: true, email: "bob@example.com", slack_connected: false });
+    expect((await api("PATCH", "/v1/notification-preferences", bob, { email_sla: false })).json()).toEqual({ email_sla: false, slack_sla: true, email: "bob@example.com", slack_connected: false });
     expect((await api("GET", "/v1/notification-preferences", bob)).json()).toMatchObject({ email_sla: false });
     expect((await api("GET", "/v1/notification-preferences", alice)).json()).toMatchObject({ email_sla: true }); // personal
     const issue = await create("Bob opted out", { assignee_membership_id: mem[bob] });

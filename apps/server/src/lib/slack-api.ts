@@ -37,6 +37,8 @@ export interface SlackApi {
   /** One page of channels the bot can see (public + private it was invited to). */
   conversationsList(token: string, cursor?: string): Promise<{ channels: SlackChannel[]; nextCursor: string | null }>;
   usersInfo(token: string, user: string): Promise<SlackUser>;
+  /** The Slack user with this email in the token's workspace, or null if none (`users_not_found`). Needs `users:read.email`. */
+  usersLookupByEmail(token: string, email: string): Promise<SlackUser | null>;
   /** Sharing/state facts of one channel (ADR-041 leak guard). */
   conversationsInfo(token: string, channel: string): Promise<{ shared: boolean; archived: boolean; member: boolean }>;
   /** Posts a message (JSON body); returns the channel and the new message's ts. */
@@ -99,16 +101,27 @@ export function createSlackApi(opts: { clientId: string; clientSecret: string; b
       return { channel: typeof b.channel === "string" ? b.channel : m.channel, ts: b.ts };
     },
     async usersInfo(token, user) {
-      const b = await call("users.info", { auth: `Bearer ${token}`, query: { user } });
-      const u = (b.user ?? {}) as { id?: unknown; team_id?: unknown; is_bot?: unknown; is_stranger?: unknown; deleted?: unknown; real_name?: unknown; name?: unknown;
-        profile?: { email?: unknown; display_name?: unknown; real_name?: unknown } };
-      if (typeof u.id !== "string") throw new SlackApiError("unexpected_user_response");
-      const pick = (...v: unknown[]) => v.find((x): x is string => typeof x === "string" && x.trim().length > 0)?.trim().slice(0, 200) ?? "";
-      const email = typeof u.profile?.email === "string" && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(u.profile.email) ? u.profile.email.toLowerCase().slice(0, 320) : null;
-      return { id: u.id, teamId: typeof u.team_id === "string" ? u.team_id : "", isBot: u.is_bot === true, isStranger: u.is_stranger === true, deleted: u.deleted === true,
-        email, name: pick(u.profile?.display_name, u.profile?.real_name, u.real_name, u.name) || u.id };
+      return parseUser(await call("users.info", { auth: `Bearer ${token}`, query: { user } }));
+    },
+    async usersLookupByEmail(token, email) {
+      try {
+        return parseUser(await call("users.lookupByEmail", { auth: `Bearer ${token}`, query: { email } }));
+      } catch (err) {
+        if (err instanceof SlackApiError && err.error === "users_not_found") return null;
+        throw err;
+      }
     },
   };
+}
+
+function parseUser(b: Record<string, unknown>): SlackUser {
+  const u = (b.user ?? {}) as { id?: unknown; team_id?: unknown; is_bot?: unknown; is_stranger?: unknown; deleted?: unknown; real_name?: unknown; name?: unknown;
+    profile?: { email?: unknown; display_name?: unknown; real_name?: unknown } };
+  if (typeof u.id !== "string") throw new SlackApiError("unexpected_user_response");
+  const pick = (...v: unknown[]) => v.find((x): x is string => typeof x === "string" && x.trim().length > 0)?.trim().slice(0, 200) ?? "";
+  const email = typeof u.profile?.email === "string" && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(u.profile.email) ? u.profile.email.toLowerCase().slice(0, 320) : null;
+  return { id: u.id, teamId: typeof u.team_id === "string" ? u.team_id : "", isBot: u.is_bot === true, isStranger: u.is_stranger === true, deleted: u.deleted === true,
+    email, name: pick(u.profile?.display_name, u.profile?.real_name, u.real_name, u.name) || u.id };
 }
 
 /** Bot scopes requested at install (ADR-038 lists why each is needed). */

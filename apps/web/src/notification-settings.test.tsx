@@ -22,14 +22,16 @@ describe("Settings › Notifications", () => {
     let on = true;
     const calls = mockApi({
       ...base,
-      "GET /v1/notification-preferences": () => ({ status: 200, body: { email_sla: on, email: "maya@acme.test" } }),
-      "PATCH /v1/notification-preferences": (_u, init) => { on = JSON.parse(String(init.body)).email_sla; return { status: 200, body: { email_sla: on, email: "maya@acme.test" } }; },
+      "GET /v1/notification-preferences": () => ({ status: 200, body: { email_sla: on, slack_sla: true, email: "maya@acme.test", slack_connected: false } }),
+      "PATCH /v1/notification-preferences": (_u, init) => { on = JSON.parse(String(init.body)).email_sla; return { status: 200, body: { email_sla: on, slack_sla: true, email: "maya@acme.test", slack_connected: false } }; },
     });
     await renderAt("/settings/notifications");
     const box = await screen.findByRole("checkbox", { name: "Email me SLA warnings and breaches" });
     expect((box as HTMLInputElement).checked).toBe(true);
     expect(screen.getByText(/Sent to maya@acme\.test/)).toBeTruthy();
-    expect(screen.getByText(/Not available yet: SLA alerts in Slack/)).toBeTruthy(); // unbuilt, said so
+    // Slack not connected: said so, with the way to connect it (admins).
+    expect(screen.getByText(/Slack isn't connected to/)).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Connect Slack" }).getAttribute("href")).toBe("/settings/slack");
     expect(screen.getByRole("link", { name: "Notifications" }).getAttribute("aria-current")).toBe("page");
     fireEvent.click(box);
     expect(await screen.findByText("SLA emails are off.")).toBeTruthy();
@@ -45,10 +47,33 @@ describe("Settings › Notifications", () => {
     mockApi({
       ...base,
       "GET /v1/auth/session": { status: 200, body: { ...SIGNED_IN, workspaces: [{ ...SIGNED_IN.workspaces[0]!, role: "viewer" }] } },
-      "GET /v1/notification-preferences": { status: 200, body: { email_sla: true, email: "maya@acme.test" } },
+      "GET /v1/notification-preferences": { status: 200, body: { email_sla: true, slack_sla: true, email: "maya@acme.test", slack_connected: false } },
     });
     await renderAt("/settings/notifications");
     expect(await screen.findByText("Viewers don't receive SLA notifications.")).toBeTruthy();
+    expect(await screen.findByText(/An admin can connect it in Settings\./)).toBeTruthy();
+    expect(screen.queryByRole("link", { name: "Connect Slack" })).toBeNull();
+  });
+
+  it("with Slack connected: your Slack choice saves on its own, independently of email", async () => {
+    const state = { email_sla: true, slack_sla: true };
+    const calls = mockApi({
+      ...base,
+      "GET /v1/notification-preferences": () => ({ status: 200, body: { ...state, email: "maya@acme.test", slack_connected: true } }),
+      "PATCH /v1/notification-preferences": (_u, init) => { Object.assign(state, JSON.parse(String(init.body))); return { status: 200, body: { ...state, email: "maya@acme.test", slack_connected: true } }; },
+    });
+    await renderAt("/settings/notifications");
+    const slack = await screen.findByRole("checkbox", { name: "Message me in Slack about SLA warnings and breaches" });
+    expect((slack as HTMLInputElement).checked).toBe(true);
+    expect(screen.getByText(/direct message from the Tickzy app to your Slack account with the address maya@acme\.test/)).toBeTruthy();
+    expect(screen.getByText(/triage thread also get a short note/)).toBeTruthy();
+    fireEvent.click(slack);
+    expect(await screen.findByText("SLA messages in Slack are off.")).toBeTruthy();
+    expect((slack as HTMLInputElement).checked).toBe(false);
+    expect(calls.filter((c) => c.method === "PATCH").map((c) => c.body)).toEqual([{ slack_sla: false }]);
+    expect((screen.getByRole("checkbox", { name: "Email me SLA warnings and breaches" }) as HTMLInputElement).checked).toBe(true);
+    const main = screen.getByRole("heading", { name: "Notifications", level: 2 }).parentElement!.parentElement!;
+    expect((await axe.run(main)).violations).toEqual([]);
   });
 });
 

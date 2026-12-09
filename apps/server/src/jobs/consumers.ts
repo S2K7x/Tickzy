@@ -14,6 +14,7 @@ import { postTriageThread } from "../modules/slack/triage.ts";
 import type { EmailTransport } from "../lib/email.ts";
 import { notifySlaEvent } from "../modules/notifications/service.ts";
 import { sendNotificationEmail } from "../modules/notifications/email.ts";
+import { postSlaThreadNotice, sendNotificationDm } from "../modules/notifications/slack.ts";
 import { notifyUnseenReplies, WIDGET_NOTIFY_DELAY_MS, widgetReplyToCheck } from "../modules/widget/notify.ts";
 
 /** Job payload produced by the outbox relay. */
@@ -33,6 +34,8 @@ export const WIDGET_REPLY_QUEUE = "widget-reply";
 export const WIDGET_NOTIFY_QUEUE = "widget-notify";
 export const NOTIFY_QUEUE = "notify";
 export const NOTIFY_EMAIL_QUEUE = "notify-email";
+export const NOTIFY_SLACK_QUEUE = "notify-slack";
+export const SLACK_SLA_NOTICE_QUEUE = "slack-sla-notice";
 
 /**
  * Central registry of event subscriptions and their consumers. Modules add entries here as they are built
@@ -49,7 +52,10 @@ export function registerConsumers(deps: { database: Database; queue: JobQueue; c
     .subscribe("message.delivered", WIDGET_REPLY_QUEUE)
     .subscribe("sla.warning", NOTIFY_QUEUE)
     .subscribe("sla.breached", NOTIFY_QUEUE)
-    .subscribe("notification.created", NOTIFY_EMAIL_QUEUE);
+    .subscribe("notification.created", NOTIFY_EMAIL_QUEUE)
+    .subscribe("notification.created", NOTIFY_SLACK_QUEUE)
+    .subscribe("sla.warning", SLACK_SLA_NOTICE_QUEUE)
+    .subscribe("sla.breached", SLACK_SLA_NOTICE_QUEUE);
   return {
     subscriptions,
     async start() {
@@ -97,6 +103,19 @@ export function registerConsumers(deps: { database: Database; queue: JobQueue; c
           await sendNotificationEmail(deps.database.db, deps.notifyEmail.email,
             { workspaceId: job.data.workspace_id, notificationId: String(r.id), userId: String(r.user_id), appOrigin: deps.notifyEmail.appOrigin });
         }
+      }, { concurrency: 2 });
+      // T-402b-3b: each new notification also as a Slack DM to its recipient (unless they opted out), and one notice per
+      // SLA announcement in the issue's triage thread (ADR-049). Without Slack configured: nothing to do.
+      await deps.queue.work<OutboxJob>(NOTIFY_SLACK_QUEUE, async (job) => {
+        if (!deps.slack) return;
+        const rows = Array.isArray(job.data.payload.notifications) ? job.data.payload.notifications as { id?: unknown; user_id?: unknown }[] : [];
+        for (const r of rows) {
+          await sendNotificationDm({ db: deps.database.db, ...deps.slack }, { workspaceId: job.data.workspace_id, notificationId: String(r.id), userId: String(r.user_id) });
+        }
+      }, { concurrency: 2 });
+      await deps.queue.work<OutboxJob>(SLACK_SLA_NOTICE_QUEUE, async (job) => {
+        if (!deps.slack) return;
+        await postSlaThreadNotice({ db: deps.database.db, ...deps.slack }, { workspaceId: job.data.workspace_id, type: job.data.type, payload: job.data.payload });
       }, { concurrency: 2 });
       await deps.queue.work<{ workspace_id: string; conversation_id: string }>(WIDGET_NOTIFY_QUEUE, async (job) => {
         if (!deps.widgetEmail) return;

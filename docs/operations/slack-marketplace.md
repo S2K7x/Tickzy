@@ -21,10 +21,10 @@ Bot scopes only; **no user scopes** are requested at install (`user_scope=""`, `
 |---|---|---|
 | `channels:read`, `groups:read` | listing the channels an admin can enable (public, and private ones Tickzy was invited to) | Settings › Slack › Channels (T-304b) |
 | `channels:history`, `groups:history` | receiving messages in enabled channels through the Events API | ingestion (T-305a) |
-| `chat:write` | posting agents' replies into the customer's thread; posting an issue summary into the internal triage channel | delivery (T-306a), triage (T-307) |
+| `chat:write` | posting agents' replies into the customer's thread; posting an issue summary into the internal triage channel; SLA warnings/breaches as a direct message to the support agent concerned and as a short note in the issue's triage thread | delivery (T-306a), triage (T-307), SLA notifications (T-402b-3b) |
 | `chat:write.customize` | showing the agent's name and avatar on a reply instead of a generic bot name | delivery (T-306a) |
 | `users:read` | the author's display name; telling a customer (other organisation) from a teammate | ingestion (T-305a) |
-| `users:read.email` | matching a Slack user to an existing customer contact by email, so one person has one history across Slack and email | ingestion (T-305a) |
+| `users:read.email` | matching a Slack user to an existing customer contact by email, so one person has one history across Slack and email; finding a support agent's own Slack account (by their Tickzy sign-in email) to send them SLA alerts | ingestion (T-305a), SLA notifications (T-402b-3b) |
 | `reactions:read` | the optional "create an issue when someone reacts with :ticket:" mode | ingestion modes (T-305b-1) |
 
 Events: `message.channels`, `message.groups`, `reaction_added`, `app_uninstalled`, `tokens_revoked`. Messages in

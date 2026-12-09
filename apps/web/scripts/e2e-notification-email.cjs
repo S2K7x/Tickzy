@@ -45,7 +45,7 @@ async function waitForMails(to, after, n, timeoutMs = 120000) {
   await box.waitFor();
   check(await box.isChecked(), "SLA emails are on by default");
   check(await page.getByText(`Sent to ${email}.`).count() === 1, "the page shows where emails go");
-  check(await page.getByText(/Not available yet: SLA alerts in Slack/).count() === 1, "Slack is marked as not available yet (no fake UI)");
+  check(await page.getByText(/Slack isn.t connected to/).count() === 1, "Slack: not connected, said so (no fake UI)");
   await axeCheck(page, "notification settings (light)");
   await page.screenshot({ path: path.join(shots, "notification-settings.png") });
 

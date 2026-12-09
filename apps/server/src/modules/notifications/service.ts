@@ -3,7 +3,7 @@ import { AppError, newId } from "@tickzy/shared";
 import { SLA_METRICS, type SlaMetric } from "@tickzy/shared/sla";
 import { schema, withWorkspace, type Db, type NotificationType, type Tx } from "@tickzy/db";
 import type { MemberContext } from "../../http/auth.ts";
-import { preferencesOf } from "./email.ts";
+import { preferencesOf } from "./deliverable.ts";
 
 /**
  * In-app notifications (T-402b-2, FR-5.4, ADR-047). The worker turns announcements (today: SLA warnings and
@@ -89,6 +89,14 @@ function requireUser(ctx: MemberContext): string {
 
 export const NOTIFICATIONS_PAGE = 30;
 
+async function preferencesDto(tx: Tx, workspaceId: string, userId: string) {
+  const p = await preferencesOf(tx, workspaceId, userId);
+  const [u] = await tx.select({ email: schema.users.email }).from(schema.users).where(eq(schema.users.id, userId));
+  const [slack] = await tx.select({ id: schema.channelConnections.id }).from(schema.channelConnections)
+    .where(and(eq(schema.channelConnections.kind, "slack"), eq(schema.channelConnections.status, "active"))).limit(1);
+  return { email_sla: p.emailSla, slack_sla: p.slackSla, email: u?.email ?? "", slack_connected: !!slack };
+}
+
 export function createNotificationsService(db: Db) {
   return {
     /** Your notifications, newest first (keyset on the ULID id), and how many are unread. */
@@ -113,20 +121,18 @@ export function createNotificationsService(db: Db) {
         next_cursor: rows.length > limit ? page[page.length - 1]!.n.id : null,
       };
     }),
-    /** Your delivery choices in this workspace (created with defaults on first read). */
-    preferences: (ctx: MemberContext) => withWorkspace(db, ctx, async (tx) => {
-      const userId = requireUser(ctx);
-      const p = await preferencesOf(tx, ctx.workspaceId, userId);
-      const [u] = await tx.select({ email: schema.users.email }).from(schema.users).where(eq(schema.users.id, userId));
-      return { email_sla: p.emailSla, email: u?.email ?? "" };
-    }),
-    setPreferences: (ctx: MemberContext, input: { email_sla: boolean }) => withWorkspace(db, ctx, async (tx) => {
+    /** Your delivery choices in this workspace (created with defaults on first read), and whether Slack is connected. */
+    preferences: (ctx: MemberContext) => withWorkspace(db, ctx, async (tx) => preferencesDto(tx, ctx.workspaceId, requireUser(ctx))),
+    setPreferences: (ctx: MemberContext, input: { email_sla?: boolean | undefined; slack_sla?: boolean | undefined }) => withWorkspace(db, ctx, async (tx) => {
       const userId = requireUser(ctx);
       await preferencesOf(tx, ctx.workspaceId, userId);
       const p = schema.notificationPreferences;
-      await tx.update(p).set({ emailSla: input.email_sla, updatedAt: new Date() }).where(and(eq(p.workspaceId, ctx.workspaceId), eq(p.userId, userId)));
-      const [u] = await tx.select({ email: schema.users.email }).from(schema.users).where(eq(schema.users.id, userId));
-      return { email_sla: input.email_sla, email: u?.email ?? "" };
+      await tx.update(p).set({
+        ...(input.email_sla === undefined ? {} : { emailSla: input.email_sla }),
+        ...(input.slack_sla === undefined ? {} : { slackSla: input.slack_sla }),
+        updatedAt: new Date(),
+      }).where(and(eq(p.workspaceId, ctx.workspaceId), eq(p.userId, userId)));
+      return preferencesDto(tx, ctx.workspaceId, userId);
     }),
     /** Marks the given notifications (or all of yours) read. Others' ids are silently out of reach (RLS). */
     markRead: (ctx: MemberContext, input: { ids?: string[] | undefined; all?: boolean | undefined }) => withWorkspace(db, ctx, async (tx) => {

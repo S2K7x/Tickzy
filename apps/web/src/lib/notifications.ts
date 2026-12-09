@@ -40,8 +40,8 @@ export function notificationHeadline(n: Pick<AppNotification, "type" | "data">):
   return n.type === "sla.breached" ? `SLA breached · ${metric}` : `SLA due soon · ${metric}`;
 }
 
-/** Your delivery choices in the current workspace (T-402b-3a, ADR-048). */
-export interface NotificationPreferences { email_sla: boolean; email: string }
+/** Your delivery choices in the current workspace (T-402b-3a ADR-048, T-402b-3b ADR-049). */
+export interface NotificationPreferences { email_sla: boolean; slack_sla: boolean; email: string; slack_connected: boolean }
 const prefsKey = (ws: string | null) => ["notification-preferences", ws] as const;
 
 export function useNotificationPreferences(ws: string | null) {
@@ -55,7 +55,7 @@ export function useNotificationPreferences(ws: string | null) {
 export function useSetNotificationPreferences(ws: string | null) {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (body: { email_sla: boolean }) => api<NotificationPreferences>("/v1/notification-preferences", { method: "PATCH", body, workspaceId: ws }),
+    mutationFn: (body: { email_sla: boolean } | { slack_sla: boolean }) => api<NotificationPreferences>("/v1/notification-preferences", { method: "PATCH", body, workspaceId: ws }),
     onSuccess: (data) => qc.setQueryData(prefsKey(ws), data),
   });
 }
