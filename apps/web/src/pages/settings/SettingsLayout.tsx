@@ -6,11 +6,12 @@ const SECTIONS = [
   { to: "/settings/email", label: "Email" },
   { to: "/settings/widget", label: "Chat widget" },
   { to: "/settings/api-tokens", label: "API tokens" },
+  { to: "/settings/business-hours", label: "Business hours" },
   { to: "/settings/notifications", label: "Notifications" },
 ] as const;
 
 const LATER = [
-  { label: "Business hours & SLAs", milestone: "M4" },
+  { label: "SLA policies", milestone: "M4" },
   { label: "AI", milestone: "M5" },
 ];
 

@@ -124,6 +124,8 @@ _Built (T-309): steps 1–4 — step 1 at `/onboarding`, steps 2–4 at `/setup`
 
 _Built (T-402b-3a): **Settings › Notifications** — personal, every member: in-app always on; "Email me SLA warnings and breaches" checkbox (saves at once, shows the address, status message); viewers told they receive none; Slack shown as "Not available yet". Public **/unsubscribe** page from SLA emails: confirm card ("Stop SLA emails?") — nothing changes until the button is pressed; then "SLA emails stopped" with a link to the settings._
 
+_Built (T-403a): **Settings › Business hours** — list (week summary, time zone, holidays count, Edit, Archive with confirmation; refused while a policy uses it) and editor (`?schedule=new|bsc_…`): name, time zone, weekly grid with split hours (00:00 as a closing time = midnight), holidays/special hours, sticky save bar; preview panel beside the form (below it on smaller screens): open now / next change, next 7 days, open hours, when 1/4/8/24-hour targets started now would be due (schedule's zone + yours). SLA policies screen is T-403b._
+
 ## 4. Key workflows (happy paths & edge cases)
 | ID | Workflow | Steps | Edge cases |
 |---|---|---|---|
