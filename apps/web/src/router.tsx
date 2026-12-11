@@ -22,6 +22,7 @@ import { SlackSettings } from "./pages/settings/SlackSettings.tsx";
 import { WidgetSettings } from "./pages/settings/WidgetSettings.tsx";
 import { NotificationSettings } from "./pages/settings/NotificationSettings.tsx";
 import { BusinessHoursPage } from "./pages/settings/BusinessHours.tsx";
+import { SlaPoliciesPage } from "./pages/settings/SlaPolicies.tsx";
 import { Unsubscribe } from "./pages/Unsubscribe.tsx";
 import { useCurrentWorkspace, useSession, useSignOut } from "./lib/session.ts";
 import { useTheme } from "./theme.ts";
@@ -119,6 +120,9 @@ const routeTree = rootRoute.addChildren([
     createRoute({ getParentRoute: () => settingsRoute, path: "business-hours", component: BusinessHoursPage,
       validateSearch: (s: Record<string, unknown>): { schedule?: string } =>
         (typeof s.schedule === "string" && /^(?:new|bsc_[0-9A-HJKMNP-TV-Z]{26})$/.test(s.schedule) ? { schedule: s.schedule } : {}) }),
+    createRoute({ getParentRoute: () => settingsRoute, path: "sla-policies", component: SlaPoliciesPage,
+      validateSearch: (s: Record<string, unknown>): { policy?: string } =>
+        (typeof s.policy === "string" && /^(?:new|slp_[0-9A-HJKMNP-TV-Z]{26})$/.test(s.policy) ? { policy: s.policy } : {}) }),
   ]),
   createRoute({
     getParentRoute: () => rootRoute,

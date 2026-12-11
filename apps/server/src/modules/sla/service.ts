@@ -61,7 +61,7 @@ async function audit(tx: Tx, ctx: MemberContext, action: string, targetType: str
 const nameTaken = (what: string, name: string) => new AppError("conflict", `${what} named "${name}" already exists`, [{ path: "name", issue: "taken" }]);
 
 /** Every schedule a policy names must exist in this workspace and not be archived. */
-async function checkSchedules(tx: Tx, targets: z.infer<typeof Targets>): Promise<void> {
+export async function checkSchedules(tx: Tx, targets: z.infer<typeof Targets>): Promise<void> {
   const ids = [...new Set(SLA_METRICS.flatMap((m) => targets[m]?.schedule_ids ?? []))];
   if (!ids.length) return;
   const found = await tx.select({ id: schema.businessSchedules.id }).from(schema.businessSchedules)
@@ -70,7 +70,7 @@ async function checkSchedules(tx: Tx, targets: z.infer<typeof Targets>): Promise
   const missing = ids.filter((id) => !ok.has(id));
   if (missing.length) throw new AppError("validation_failed", "Unknown business schedule", missing.map((id) => ({ path: "targets", issue: `${id} not found` })));
 }
-async function checkAccounts(tx: Tx, conditions: z.infer<typeof Conditions>): Promise<void> {
+export async function checkAccounts(tx: Tx, conditions: z.infer<typeof Conditions>): Promise<void> {
   const ids = [...new Set(conditions.account_ids ?? [])];
   if (!ids.length) return;
   const found = await tx.select({ id: schema.accounts.id }).from(schema.accounts).where(and(inArray(schema.accounts.id, ids), isNull(schema.accounts.deletedAt)));

@@ -23,13 +23,13 @@ function toTimer(r: TargetRow): SlaTimer {
 }
 
 /** Schedules by id (archived ones too: a running timer keeps counting in them). */
-async function loadSchedules(tx: Tx, ids: readonly string[]): Promise<Map<string, BusinessSchedule>> {
+export async function loadSchedules(tx: Tx, ids: readonly string[]): Promise<Map<string, BusinessSchedule>> {
   const unique = [...new Set(ids)];
   if (!unique.length) return new Map();
   const rows = await tx.select({ id: schema.businessSchedules.id, definition: schema.businessSchedules.definition }).from(schema.businessSchedules).where(inArray(schema.businessSchedules.id, unique));
   return new Map(rows.map((r) => [r.id, r.definition]));
 }
-const calendarOf = (ids: readonly string[], schedules: Map<string, BusinessSchedule>): Calendar =>
+export const calendarOf = (ids: readonly string[], schedules: Map<string, BusinessSchedule>): Calendar =>
   ids.map((id) => schedules.get(id)).filter((s): s is BusinessSchedule => !!s);
 
 /** When the warning is due: once `warnPercent` of the target is consumed (null unless running with a deadline). */
@@ -51,14 +51,16 @@ export async function matchPolicy(tx: Tx, issue: Pick<IssueRow, "priority" | "ch
     const [a] = await tx.select({ tier: schema.accounts.tier }).from(schema.accounts).where(eq(schema.accounts.id, issue.accountId));
     tier = a?.tier ?? null;
   }
-  return policies.find((p) => {
-    const c = p.conditions;
-    if (c.priority?.length && !c.priority.includes(issue.priority)) return false;
-    if (c.channel?.length && !c.channel.includes(issue.channelKind)) return false;
-    if (c.tier?.length && !(tier && c.tier.includes(tier))) return false;
-    if (c.account_ids?.length && !(issue.accountId && c.account_ids.includes(issue.accountId))) return false;
-    return true;
-  }) ?? null;
+  return policies.find((p) => policyMatches(p.conditions, issue, tier)) ?? null;
+}
+
+/** Whether an issue meets a policy's conditions: every present list must contain the issue's value (no list = any). */
+export function policyMatches(c: Policy["conditions"], issue: Pick<IssueRow, "priority" | "channelKind" | "accountId">, tier: string | null): boolean {
+  if (c.priority?.length && !c.priority.includes(issue.priority)) return false;
+  if (c.channel?.length && !c.channel.includes(issue.channelKind)) return false;
+  if (c.tier?.length && !(tier && c.tier.includes(tier))) return false;
+  if (c.account_ids?.length && !(issue.accountId && c.account_ids.includes(issue.accountId))) return false;
+  return true;
 }
 
 interface Loaded { policy: Policy; rows: TargetRow[]; schedules: Map<string, BusinessSchedule> }

@@ -126,6 +126,8 @@ _Built (T-402b-3a): **Settings › Notifications** — personal, every member: i
 
 _Built (T-403a): **Settings › Business hours** — list (week summary, time zone, holidays count, Edit, Archive with confirmation; refused while a policy uses it) and editor (`?schedule=new|bsc_…`): name, time zone, weekly grid with split hours (00:00 as a closing time = midnight), holidays/special hours, sticky save bar; preview panel beside the form (below it on smaller screens): open now / next change, next 7 days, open hours, when 1/4/8/24-hour targets started now would be due (schedule's zone + yours). SLA policies screen is T-403b._
 
+_Built (T-403b-1): **Settings › SLA policies** — ordered list (position, name, Enabled/Disabled, conditions summary "Priority Urgent · Channel Email" or "Every issue", targets with their schedules, pause rule + warn %; a policy below an enabled catch-all is flagged "Never applies"), reorder by drag and drop or Move up/Move down, Enable/Disable, Edit, Archive (confirm). Editor at `?policy=new|slp_…`: name, position in the order, enabled; Applies to (priority, channel, account tier, accounts by search); Targets (first response, next response, follow-up, resolution — amount in minutes/hours, schedules ticked, none = around the clock); pause statuses for resolution; warn %; sticky save bar. **Preview on recent issues** beside the form: the latest 50 issues — how many the policy would take at that position, met / missed / still running per issue with each target's outcome and time, and where the others go; marked stale when the form changes. Onboarding step 5 and the Overview step are T-403b-2._
+
 ## 4. Key workflows (happy paths & edge cases)
 | ID | Workflow | Steps | Edge cases |
 |---|---|---|---|

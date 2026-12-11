@@ -4,6 +4,7 @@ import { z } from "zod";
 import type { Db } from "@tickzy/db";
 import { requireMember, WorkspaceHeader } from "../../http/auth.ts";
 import { createSlaService, PolicyInput, PolicyPatch, ScheduleInput, SchedulePatch } from "./service.ts";
+import { createSlaPreview, PREVIEW_ISSUES, PreviewInput } from "./preview.ts";
 
 const Interval = z.object({ start: z.string(), end: z.string() });
 const Schedule = z.object({
@@ -16,6 +17,16 @@ const Policy = z.object({
   targets: z.record(z.string(), z.object({ minutes: z.number(), schedule_ids: z.array(z.string()) })),
   pause_resolution_in: z.array(z.string()), warn_percent: z.number(), archived: z.boolean(), updated_at: z.string(),
 });
+const PreviewResult = z.object({
+  position: z.number(),
+  summary: z.object({ issues: z.number(), matched: z.number(), other_policy: z.number(), no_policy: z.number(), met: z.number(), missed: z.number(), running: z.number() }),
+  data: z.array(z.object({
+    id: z.string(), key: z.string(), title: z.string(), priority: z.string(), channel: z.string(), status_category: z.string(), created_at: z.string(),
+    account: z.object({ id: z.string(), name: z.string(), tier: z.string().nullable() }).nullable(),
+    match: z.discriminatedUnion("kind", [z.object({ kind: z.literal("draft") }), z.object({ kind: z.literal("none") }), z.object({ kind: z.literal("policy"), id: z.string(), name: z.string() })]),
+    outcomes: z.array(z.object({ metric: z.string(), outcome: z.enum(["met", "missed", "running", "paused", "canceled"]), due_at: z.string().nullable(), finished_at: z.string().nullable(), timers: z.number(), missed: z.number() })),
+  })),
+});
 const ScheduleId = z.object({ id: z.string().regex(/^bsc_[0-9A-HJKMNP-TV-Z]{26}$/) });
 const PolicyId = z.object({ id: z.string().regex(/^slp_[0-9A-HJKMNP-TV-Z]{26}$/) });
 const nonEmpty = (b: object) => Object.keys(b).length > 0;
@@ -23,6 +34,7 @@ const nonEmpty = (b: object) => Object.keys(b).length > 0;
 /** SLA settings (T-402a, ADR-046): business schedules and SLA policies — admin only, audited. */
 export function slaRoutes(db: Db) {
   const service = createSlaService(db);
+  const preview = createSlaPreview(db);
   return async function routes(app: FastifyInstance): Promise<void> {
     const r = app.withTypeProvider<ZodTypeProvider>();
     const admin = (req: Parameters<typeof requireMember>[1]) => requireMember(db, req, "settings:manage");
@@ -52,6 +64,12 @@ export function slaRoutes(db: Db) {
         headers: WorkspaceHeader, params: PolicyId, body: PolicyPatch.refine(nonEmpty, "empty patch"), response: { 200: Policy },
       },
     }, async (req) => service.updatePolicy(await admin(req), req.params.id, req.body));
+    r.post("/v1/sla/policies/preview", {
+      schema: {
+        tags: ["sla"], summary: `Preview a draft policy on the latest ${PREVIEW_ISSUES} issues: which policy would apply to each (first match by order, the draft at \`position\`) and, for issues the draft takes, what its targets would have done on the issue's real timeline. Read-only`,
+        headers: WorkspaceHeader, body: PreviewInput, response: { 200: PreviewResult },
+      },
+    }, async (req) => preview(await admin(req), req.body));
     r.post("/v1/sla/policies/reorder", {
       schema: { tags: ["sla"], summary: "Set the evaluation order (every active policy exactly once)", headers: WorkspaceHeader,
         body: z.object({ ids: z.array(PolicyId.shape.id).min(1).max(200) }).strict(), response: { 200: z.object({ data: z.array(Policy) }) } },
