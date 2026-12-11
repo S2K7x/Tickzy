@@ -69,6 +69,10 @@ describe("business hours helpers", () => {
     const p = previewSchedule(def, FRI_4PM_LONDON);
     expect(p.openNow).toBe(true);
     expect(new Date(p.nextChange!).toISOString()).toBe("2026-12-11T17:00:00.000Z");
+    // Open around the clock: no closing time within the two-week horizon (found by T-403b-2's browser check).
+    const always = previewSchedule({ ...def, weekly: Object.fromEntries(Object.keys(def.weekly).map((k) => [k, [{ start: "00:00", end: "24:00" }]])) as typeof def.weekly, overrides: [] }, FRI_4PM_LONDON);
+    expect(always.openNow).toBe(true);
+    expect(always.nextChange).toBeNull();
     expect(p.days.map((d) => `${d.label}: ${d.hours}${d.note ? ` (${d.note})` : ""}`)).toEqual([
       "Fri 11 Dec: 09:00–17:00", "Sat 12 Dec: Closed", "Sun 13 Dec: Closed", "Mon 14 Dec: 09:00–17:00",
       "Tue 15 Dec: 09:00–17:00", "Wed 16 Dec: 09:00–17:00", "Thu 17 Dec: 09:00–17:00",

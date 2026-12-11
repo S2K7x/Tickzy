@@ -294,10 +294,13 @@ function ScheduleEditor({ wsId, schedule }: { wsId: string | null; schedule: Sch
   );
 }
 
-function SchedulePreviewPanel({ preview, timezone, problems }: { preview: ReturnType<typeof previewSchedule> | null; timezone: string; problems: string[] }) {
+/** The schedule preview beside the editor (also on onboarding step 5, where `placement` stacks it with the policy preview). */
+export function SchedulePreviewPanel({ preview, timezone, problems, placement = "xl:sticky xl:top-4 xl:w-[22rem] xl:shrink-0" }: {
+  preview: ReturnType<typeof previewSchedule> | null; timezone: string; problems: string[]; placement?: string;
+}) {
   const viewerZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
   return (
-    <aside aria-labelledby="bsc-preview" className={`${card} flex flex-col gap-4 p-5 xl:sticky xl:top-4 xl:w-[22rem] xl:shrink-0`}>
+    <aside aria-labelledby="bsc-preview" className={`${card} flex flex-col gap-4 p-5 ${placement}`}>
       <div className="flex flex-col gap-0.5">
         <h3 id="bsc-preview" className="m-0 text-[15px] font-semibold">Preview</h3>
         <p className="m-0 text-[13px] text-muted">Calculated the way SLA timers will count, in {timezone.replace(/_/g, " ")}.</p>

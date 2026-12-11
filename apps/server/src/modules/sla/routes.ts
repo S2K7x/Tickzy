@@ -5,6 +5,7 @@ import type { Db } from "@tickzy/db";
 import { requireMember, WorkspaceHeader } from "../../http/auth.ts";
 import { createSlaService, PolicyInput, PolicyPatch, ScheduleInput, SchedulePatch } from "./service.ts";
 import { createSlaPreview, PREVIEW_ISSUES, PreviewInput } from "./preview.ts";
+import { createSlaSetup, SetupInput } from "./setup.ts";
 
 const Interval = z.object({ start: z.string(), end: z.string() });
 const Schedule = z.object({
@@ -35,6 +36,7 @@ const nonEmpty = (b: object) => Object.keys(b).length > 0;
 export function slaRoutes(db: Db) {
   const service = createSlaService(db);
   const preview = createSlaPreview(db);
+  const setup = createSlaSetup(db);
   return async function routes(app: FastifyInstance): Promise<void> {
     const r = app.withTypeProvider<ZodTypeProvider>();
     const admin = (req: Parameters<typeof requireMember>[1]) => requireMember(db, req, "settings:manage");
@@ -70,6 +72,18 @@ export function slaRoutes(db: Db) {
         headers: WorkspaceHeader, body: PreviewInput, response: { 200: PreviewResult },
       },
     }, async (req) => preview(await admin(req), req.body));
+    r.post("/v1/sla/setup", {
+      schema: {
+        tags: ["sla"], summary: "Onboarding template: create a business schedule and a default policy (every issue, enabled, last in the order) in one transaction; targets with `business_hours` count in the new schedule. 409 on a duplicate name",
+        headers: WorkspaceHeader, body: SetupInput, response: { 201: z.object({ schedule: Schedule, policy: Policy }) },
+      },
+    }, async (req, reply) => reply.code(201).send(await setup.apply(await admin(req), req.body)));
+    r.post("/v1/sla/setup/preview", {
+      schema: {
+        tags: ["sla"], summary: `Preview the onboarding template on the latest ${PREVIEW_ISSUES} issues exactly as \`POST /v1/sla/setup\` would store it (run in a transaction that is rolled back). Read-only`,
+        headers: WorkspaceHeader, body: SetupInput, response: { 200: PreviewResult },
+      },
+    }, async (req) => setup.preview(await admin(req), req.body));
     r.post("/v1/sla/policies/reorder", {
       schema: { tags: ["sla"], summary: "Set the evaluation order (every active policy exactly once)", headers: WorkspaceHeader,
         body: z.object({ ids: z.array(PolicyId.shape.id).min(1).max(200) }).strict(), response: { 200: z.object({ data: z.array(Policy) }) } },

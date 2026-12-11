@@ -139,7 +139,7 @@ export const formatInZone = (tz: string, at: number) =>
 export interface PreviewDay { label: string; date: string; note: string | null; hours: string }
 export interface SchedulePreview {
   openNow: boolean;
-  /** When the schedule next opens (closed now) or closes (open now), within two weeks. */
+  /** When the schedule next opens (closed now) or closes (open now), within two weeks; null when it doesn't. */
   nextChange: number | null;
   days: PreviewDay[];
   /** Open time in the next 7 days, minutes. */
@@ -179,8 +179,10 @@ export function previewSchedule(s: BusinessSchedule, now: number): SchedulePrevi
     });
   }
   const openNow = isOpenAt([s], now);
-  const first = scheduleIntervals(s, now, now + 14 * 86_400_000)[0];
-  const nextChange = first ? (openNow ? first[1] : first[0]) : null;
+  const horizon = now + 14 * 86_400_000;
+  const first = scheduleIntervals(s, now, horizon)[0];
+  // An interval cut off at the horizon doesn't close there: open around the clock has no next change within two weeks.
+  const nextChange = !first ? null : openNow ? (first[1] >= horizon ? null : first[1]) : first[0];
   return {
     openNow,
     nextChange,

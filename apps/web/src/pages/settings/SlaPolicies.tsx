@@ -473,16 +473,30 @@ const OUTCOME_TONE: Record<Outcome, string> = {
 };
 
 function PreviewPanel({ wsId, body, problems, replaces, position }: { wsId: string | null; body: ReturnType<typeof policyDraftToBody>; problems: string[]; replaces?: string; position: number }) {
+  const request = { policy: { ...body, name: body.name || "Draft" }, ...(replaces ? { replaces } : {}), position };
+  return (
+    <RecentIssuesPreview request={request} run={() => previewPolicy(wsId, request)} problems={problems}
+      description="Which of the latest 50 issues this policy would take at this position, and how its targets would have done on what really happened. Nothing is saved."
+      staleText="The policy changed since this preview. Run it again to update." />
+  );
+}
+
+/**
+ * "Preview on recent issues" (UX W8): runs a server preview on demand and lists the issues the draft would take with
+ * each target's outcome. Shared by Settings › SLA policies and onboarding step 5. `request` identifies the draft (stale marker).
+ */
+export function RecentIssuesPreview({ request, run, problems, description, staleText, placement = "xl:sticky xl:top-4 xl:w-[26rem] xl:shrink-0" }: {
+  request: unknown; run: () => Promise<PreviewResult>; problems: string[]; description: string; staleText: string; placement?: string;
+}) {
   const [result, setResult] = useState<{ for: string; data: PreviewResult } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const request = { policy: { ...body, name: body.name || "Draft" }, ...(replaces ? { replaces } : {}), position };
   const key = JSON.stringify(request);
-  const run = async () => {
+  const go = async () => {
     setBusy(true);
     setError(null);
     try {
-      setResult({ for: key, data: await previewPolicy(wsId, request) });
+      setResult({ for: key, data: await run() });
     } catch (err) {
       setError(errorMessage(err));
     } finally {
@@ -493,14 +507,12 @@ function PreviewPanel({ wsId, body, problems, replaces, position }: { wsId: stri
   const taken = result?.data.data.filter((r) => r.match.kind === "draft") ?? [];
   const elsewhere = result?.data.data.filter((r) => r.match.kind !== "draft") ?? [];
   return (
-    <aside aria-labelledby="slp-preview" className={`${card} flex flex-col gap-4 p-5 xl:sticky xl:top-4 xl:w-[26rem] xl:shrink-0`}>
+    <aside aria-labelledby="slp-preview" className={`${card} flex flex-col gap-4 p-5 ${placement}`}>
       <div className="flex flex-col gap-0.5">
         <h3 id="slp-preview" className="m-0 text-[15px] font-semibold">Preview on recent issues</h3>
-        <p className="m-0 text-[13px] text-muted">
-          Which of the latest 50 issues this policy would take at this position, and how its targets would have done on what really happened. Nothing is saved.
-        </p>
+        <p className="m-0 text-[13px] text-muted">{description}</p>
       </div>
-      <button type="button" className={`${btn.secondary} ${btn.md} self-start`} disabled={busy || problems.length > 0} onClick={() => void run()}>
+      <button type="button" className={`${btn.secondary} ${btn.md} self-start`} disabled={busy || problems.length > 0} onClick={() => void go()}>
         {result ? "Run the preview again" : "Run preview"}
       </button>
       {problems.length > 0 && <p className="m-0 text-[13px] text-muted">Fix the form first: {problems[0]}</p>}
@@ -509,7 +521,7 @@ function PreviewPanel({ wsId, body, problems, replaces, position }: { wsId: stri
         {error && <p role="alert" className="m-0 text-sm text-danger">{error}</p>}
         {result && !busy && (
           <>
-            {stale && <p className="m-0 rounded-[10px] bg-surface-2 px-3 py-2 text-[13px]">The policy changed since this preview. Run it again to update.</p>}
+            {stale && <p className="m-0 rounded-[10px] bg-surface-2 px-3 py-2 text-[13px]">{staleText}</p>}
             <p className="m-0 text-sm" data-testid="preview-summary">{previewSentence(result.data.summary)}</p>
             {taken.length > 0 && (
               <ul className="m-0 flex list-none flex-col p-0" aria-label="Issues this policy would take">
