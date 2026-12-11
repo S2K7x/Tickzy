@@ -93,63 +93,66 @@ async function timelines(tx: Tx, issues: readonly { id: string; createdAt: Date;
 }
 
 export function createSlaPreview(db: Db) {
-  return (ctx: MemberContext, input: z.infer<typeof PreviewInput>, now = new Date()) => withWorkspace(db, ctx, async (tx) => {
-    const draft = input.policy;
-    await checkSchedules(tx, draft.targets);
-    await checkAccounts(tx, draft.conditions);
-    const active = await tx.select().from(schema.slaPolicies).where(isNull(schema.slaPolicies.archivedAt)).orderBy(asc(schema.slaPolicies.position), asc(schema.slaPolicies.id));
-    if (input.replaces && !active.some((p) => p.id === input.replaces)) throw new AppError("not_found", "SLA policy not found");
-    const others = active.filter((p) => p.id !== input.replaces);
-    const at = Math.min(input.position ?? (input.replaces ? active.findIndex((p) => p.id === input.replaces) : others.length), others.length);
-    type Entry = { kind: "draft" } | { kind: "policy"; row: (typeof active)[number] };
-    const order: Entry[] = others.map((row) => ({ kind: "policy" as const, row }));
-    order.splice(at, 0, { kind: "draft" });
+  return (ctx: MemberContext, input: z.infer<typeof PreviewInput>, now = new Date()) => withWorkspace(db, ctx, (tx) => previewIn(tx, input, now));
+}
 
-    const issues = await tx.select({
-      id: schema.issues.id, number: schema.issues.number, title: schema.issues.title, priority: schema.issues.priority, channelKind: schema.issues.channelKind,
-      accountId: schema.issues.accountId, statusCategory: schema.issues.statusCategory, createdAt: schema.issues.createdAt,
-      accountName: schema.accounts.name, tier: schema.accounts.tier,
-    }).from(schema.issues).leftJoin(schema.accounts, eq(schema.accounts.id, schema.issues.accountId))
-      .orderBy(desc(schema.issues.createdAt), desc(schema.issues.id)).limit(PREVIEW_ISSUES);
-    const [w] = await tx.select({ p: schema.workspaces.issuePrefix }).from(schema.workspaces).limit(1);
+/** The preview inside the caller's transaction (the onboarding template previews its policy in a rolled-back one). */
+export async function previewIn(tx: Tx, input: z.infer<typeof PreviewInput>, now: Date) {
+  const draft = input.policy;
+  await checkSchedules(tx, draft.targets);
+  await checkAccounts(tx, draft.conditions);
+  const active = await tx.select().from(schema.slaPolicies).where(isNull(schema.slaPolicies.archivedAt)).orderBy(asc(schema.slaPolicies.position), asc(schema.slaPolicies.id));
+  if (input.replaces && !active.some((p) => p.id === input.replaces)) throw new AppError("not_found", "SLA policy not found");
+  const others = active.filter((p) => p.id !== input.replaces);
+  const at = Math.min(input.position ?? (input.replaces ? active.findIndex((p) => p.id === input.replaces) : others.length), others.length);
+  type Entry = { kind: "draft" } | { kind: "policy"; row: (typeof active)[number] };
+  const order: Entry[] = others.map((row) => ({ kind: "policy" as const, row }));
+  order.splice(at, 0, { kind: "draft" });
 
-    // The draft is previewed as enabled (that's what the admin is deciding); other policies count only when enabled.
-    const matchOf = (i: (typeof issues)[number]): Entry | null =>
-      order.find((e) => (e.kind === "draft" ? policyMatches(draft.conditions, i, i.tier) : e.row.enabled && policyMatches(e.row.conditions, i, i.tier))) ?? null;
-    const matches = issues.map((i) => ({ issue: i, match: matchOf(i) }));
-    const taken = matches.filter((m) => m.match?.kind === "draft").map((m) => m.issue);
+  const issues = await tx.select({
+    id: schema.issues.id, number: schema.issues.number, title: schema.issues.title, priority: schema.issues.priority, channelKind: schema.issues.channelKind,
+    accountId: schema.issues.accountId, statusCategory: schema.issues.statusCategory, createdAt: schema.issues.createdAt,
+    accountName: schema.accounts.name, tier: schema.accounts.tier,
+  }).from(schema.issues).leftJoin(schema.accounts, eq(schema.accounts.id, schema.issues.accountId))
+    .orderBy(desc(schema.issues.createdAt), desc(schema.issues.id)).limit(PREVIEW_ISSUES);
+  const [w] = await tx.select({ p: schema.workspaces.issuePrefix }).from(schema.workspaces).limit(1);
 
-    const schedules = await loadSchedules(tx, SLA_METRICS.flatMap((m) => draft.targets[m]?.schedule_ids ?? []));
-    const targets: SlaPolicyTargets = {
-      targets: Object.fromEntries(SLA_METRICS.flatMap((m) => {
-        const t = draft.targets[m];
-        return t ? [[m, { minutes: t.minutes, calendar: calendarOf(t.schedule_ids, schedules) }]] : [];
-      })) as SlaPolicyTargets["targets"],
-      pauseResolutionIn: draft.pause_resolution_in,
+  // The draft is previewed as enabled (that's what the admin is deciding); other policies count only when enabled.
+  const matchOf = (i: (typeof issues)[number]): Entry | null =>
+    order.find((e) => (e.kind === "draft" ? policyMatches(draft.conditions, i, i.tier) : e.row.enabled && policyMatches(e.row.conditions, i, i.tier))) ?? null;
+  const matches = issues.map((i) => ({ issue: i, match: matchOf(i) }));
+  const taken = matches.filter((m) => m.match?.kind === "draft").map((m) => m.issue);
+
+  const schedules = await loadSchedules(tx, SLA_METRICS.flatMap((m) => draft.targets[m]?.schedule_ids ?? []));
+  const targets: SlaPolicyTargets = {
+    targets: Object.fromEntries(SLA_METRICS.flatMap((m) => {
+      const t = draft.targets[m];
+      return t ? [[m, { minutes: t.minutes, calendar: calendarOf(t.schedule_ids, schedules) }]] : [];
+    })) as SlaPolicyTargets["targets"],
+    pauseResolutionIn: draft.pause_resolution_in,
+  };
+  const lines = taken.length ? await timelines(tx, taken) : new Map<string, SlaEvent[]>();
+  const nowMs = now.getTime();
+
+  const summary = { issues: issues.length, matched: taken.length, other_policy: 0, no_policy: 0, met: 0, missed: 0, running: 0 };
+  const data = matches.map(({ issue: i, match }) => {
+    let outcomes: MetricOutcome[] = [];
+    if (match?.kind === "draft") {
+      const events = (lines.get(i.id) ?? []).filter((e) => e.at <= nowMs);
+      const timers = replaySla(events, targets).timers.map((t) => settle(t, nowMs));
+      outcomes = SLA_METRICS.map((m) => outcomeOf(m, timers)).filter((o): o is MetricOutcome => o !== null);
+      // Per issue: missed if any target was missed; else in progress if one still runs; else met if one was met.
+      if (outcomes.some((o) => o.outcome === "missed")) summary.missed++;
+      else if (outcomes.some((o) => o.outcome === "running" || o.outcome === "paused")) summary.running++;
+      else if (outcomes.some((o) => o.outcome === "met")) summary.met++;
+    } else if (match) summary.other_policy++;
+    else summary.no_policy++;
+    return {
+      id: i.id, key: issueKey(w!.p, i.number), title: i.title, priority: i.priority, channel: i.channelKind, status_category: i.statusCategory,
+      account: i.accountId ? { id: i.accountId, name: i.accountName ?? "", tier: i.tier } : null, created_at: i.createdAt.toISOString(),
+      match: !match ? { kind: "none" as const } : match.kind === "draft" ? { kind: "draft" as const } : { kind: "policy" as const, id: match.row.id, name: match.row.name },
+      outcomes,
     };
-    const lines = taken.length ? await timelines(tx, taken) : new Map<string, SlaEvent[]>();
-    const nowMs = now.getTime();
-
-    const summary = { issues: issues.length, matched: taken.length, other_policy: 0, no_policy: 0, met: 0, missed: 0, running: 0 };
-    const data = matches.map(({ issue: i, match }) => {
-      let outcomes: MetricOutcome[] = [];
-      if (match?.kind === "draft") {
-        const events = (lines.get(i.id) ?? []).filter((e) => e.at <= nowMs);
-        const timers = replaySla(events, targets).timers.map((t) => settle(t, nowMs));
-        outcomes = SLA_METRICS.map((m) => outcomeOf(m, timers)).filter((o): o is MetricOutcome => o !== null);
-        // Per issue: missed if any target was missed; else in progress if one still runs; else met if one was met.
-        if (outcomes.some((o) => o.outcome === "missed")) summary.missed++;
-        else if (outcomes.some((o) => o.outcome === "running" || o.outcome === "paused")) summary.running++;
-        else if (outcomes.some((o) => o.outcome === "met")) summary.met++;
-      } else if (match) summary.other_policy++;
-      else summary.no_policy++;
-      return {
-        id: i.id, key: issueKey(w!.p, i.number), title: i.title, priority: i.priority, channel: i.channelKind, status_category: i.statusCategory,
-        account: i.accountId ? { id: i.accountId, name: i.accountName ?? "", tier: i.tier } : null, created_at: i.createdAt.toISOString(),
-        match: !match ? { kind: "none" as const } : match.kind === "draft" ? { kind: "draft" as const } : { kind: "policy" as const, id: match.row.id, name: match.row.name },
-        outcomes,
-      };
-    });
-    return { position: at, summary, data };
   });
+  return { position: at, summary, data };
 }

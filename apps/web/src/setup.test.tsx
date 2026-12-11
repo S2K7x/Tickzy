@@ -12,6 +12,8 @@ const status = (o: { slack?: unknown; addresses?: unknown[]; inbound?: string | 
   "GET /v1/channels/email/sending-domain": { status: 200, body: { configured: true, domain: null } },
   "GET /v1/members": { status: 200, body: { data: o.members ?? [MAYA] } },
   "GET /v1/invitations": { status: 200, body: { data: o.invitations ?? [] } },
+  "GET /v1/sla/policies": { status: 200, body: { data: [] } },
+  "GET /v1/business-schedules": { status: 200, body: { data: [] } },
 });
 const SLACK = { id: "chc_1", team_id: "T1", team_name: "Acme Corp", bot_user_id: "U1", scopes: [], connected_at: "2026-12-02T10:00:00Z" };
 
@@ -24,7 +26,7 @@ describe("Setup (/setup)", () => {
     await renderAt("/setup");
     expect(await screen.findByRole("heading", { name: "Set up Acme Cloud" })).toBeTruthy();
     const steps = screen.getByRole("navigation", { name: "Setup steps" });
-    expect(within(steps).getByRole("link", { current: "step" }).textContent).toContain("Connect Slack");
+    expect(within(steps).getByRole("link", { current: "page" }).textContent).toContain("Connect Slack");
     fireEvent.click(await screen.findByRole("button", { name: "Connect Slack" }));
     await vi.waitFor(() => expect(assign).toHaveBeenCalledWith("https://slack.com/oauth/v2/authorize?state=abc"));
     expect(calls.find((c) => c.url === "/v1/channels/slack/install")?.body).toEqual({ return_to: "setup" });
@@ -37,12 +39,14 @@ describe("Setup (/setup)", () => {
     expect(await screen.findByText("Slack is connected.")).toBeTruthy();
     const steps = screen.getByRole("navigation", { name: "Setup steps" });
     await waitFor(() => expect(within(steps).getAllByText("Done")).toHaveLength(1));
-    expect(within(steps).getAllByText("Not done yet")).toHaveLength(2);
+    expect(within(steps).getAllByText("Not done yet")).toHaveLength(3);
     fireEvent.click(screen.getByRole("button", { name: "Next: Connect email" }));
     await waitFor(() => expect(router.state.location.search).toEqual({ step: "email" }));
     expect(await screen.findByRole("heading", { name: "Forwarding addresses" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Skip for now: Invite your team" }));
     expect(await screen.findByRole("heading", { name: "Members & roles" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Skip for now: Set business hours and SLAs" }));
+    expect(await screen.findByRole("heading", { name: "Business hours and SLAs" })).toBeTruthy();
     fireEvent.click(screen.getByRole("link", { name: "Finish setup" }));
     await waitFor(() => expect(router.state.location.pathname).toBe("/"));
   });
@@ -52,7 +56,7 @@ describe("Setup (/setup)", () => {
     await renderAt("/setup?step=bogus");
     const steps = await screen.findByRole("navigation", { name: "Setup steps" });
     await waitFor(() => expect(within(steps).getAllByText("Not available on this server yet")).toHaveLength(2));
-    expect(within(steps).getByRole("link", { current: "step" }).textContent).toContain("Connect Slack");
+    expect(within(steps).getByRole("link", { current: "page" }).textContent).toContain("Connect Slack");
   });
 
   it("non-admins are told to ask an admin", async () => {
@@ -73,6 +77,6 @@ describe("Overview setup checklist", () => {
     const link = within(setup).getByRole("link", { name: "Connect email →" });
     expect(link.getAttribute("href")).toBe("/setup?step=email");
     expect(within(setup).queryByRole("link", { name: "Connect Slack →" })).toBeNull();
-    expect(within(setup).getByText("Available in M4")).toBeTruthy();
+    expect(within(setup).getByRole("link", { name: "Set business hours and SLAs →" }).getAttribute("href")).toBe("/setup?step=sla");
   });
 });

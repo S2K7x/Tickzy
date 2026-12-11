@@ -1,5 +1,6 @@
-// Real-stack check of T-309 (onboarding steps 2–4, UX S11): a new workspace lands on /setup; Slack connects and comes
-// back to the setup step; a forwarding address and an invitation complete the other steps; Finish → Overview checklist.
+// Real-stack check of T-309 + T-403b-2 (onboarding steps 2–5, UX S11): a new workspace lands on /setup; Slack connects and
+// comes back to the setup step; a forwarding address, an invitation and the SLA template complete the other steps;
+// Finish → Overview checklist (all four done). Step 5 in depth: e2e-sla-setup.cjs.
 // Slack's Web API is a fake on :4600 and its authorize page is intercepted (as in e2e-slack.cjs).
 // Usage: node scripts/e2e-setup.cjs <server-log-path> <screenshot-dir>
 // Server env: SLACK_CLIENT_ID=1111.2222 SLACK_CLIENT_SECRET=… SLACK_SIGNING_SECRET=… SLACK_API_URL=http://127.0.0.1:4600
@@ -52,7 +53,7 @@ const stepState = (page, title) => page.getByRole("navigation", { name: "Setup s
   check(new URL(page.url()).pathname === "/setup", "a new workspace lands on /setup");
   check(await page.getByRole("banner").getByText("Setup", { exact: true }).isVisible(), "top bar names the page");
   await stepState(page, "Connect Slack").getByText("Not done yet").waitFor();
-  check(await stepState(page, "Connect Slack").getAttribute("aria-current") === "step", "Slack is the current step; every step starts not done");
+  check(await stepState(page, "Connect Slack").getAttribute("aria-current") === "page", "Slack is the current step; every step starts not done");
   await axeCheck(page, "setup, Slack step (light, incl. contrast)");
   await page.screenshot({ path: path.join(shots, "setup-slack-1440.png"), fullPage: true });
 
@@ -80,7 +81,7 @@ const stepState = (page, title) => page.getByRole("navigation", { name: "Setup s
   // Team.
   await page.getByRole("button", { name: "Next: Invite your team" }).click();
   await page.getByRole("heading", { name: "Members & roles" }).waitFor();
-  check(await page.getByRole("button", { name: "Skip for now: Invite your team" }).count() === 0, "no Next on the last step");
+  check(await page.getByRole("button", { name: "Skip for now: Set business hours and SLAs" }).count() === 1, "the team step leads on to SLAs");
   await page.getByLabel("Email").fill(`colleague-${RUN}@example.com`);
   await page.getByRole("button", { name: /Send invit/ }).click();
   await stepState(page, "Invite your team").getByText("Done").waitFor({ timeout: 10000 });
@@ -89,14 +90,23 @@ const stepState = (page, title) => page.getByRole("navigation", { name: "Setup s
   await axeCheck(page, "setup, team step (dark, incl. contrast)");
   await page.emulateMedia({ colorScheme: "light" });
 
+  // Business hours and SLAs: the Standard template as offered.
+  await page.getByRole("button", { name: "Next: Set business hours and SLAs" }).click();
+  await page.getByRole("heading", { name: "Business hours and SLAs" }).waitFor();
+  check(await page.getByRole("button", { name: /^(Next|Skip for now)/ }).count() === 0, "no Next on the last step");
+  await page.getByRole("button", { name: "Save business hours and SLA" }).click();
+  await page.getByRole("heading", { name: "SLAs are on" }).waitFor();
+  await stepState(page, "Set business hours and SLAs").getByText("Done").waitFor({ timeout: 10000 });
+  check(true, "the SLA template completes step 5");
+
   // Finish → Overview, whose checklist reflects the same state.
   await page.getByRole("link", { name: "Finish setup" }).click();
   await page.getByRole("heading", { name: "Overview" }).waitFor();
   const list = page.getByRole("region", { name: "Set up your workspace" });
   await list.waitFor();
   await page.waitForFunction(() => document.querySelectorAll("[aria-labelledby=setup-title] li").length === 4);
-  await list.getByText("Done").nth(2).waitFor({ timeout: 10000 });
-  check(await list.getByText("Done").count() === 3 && await list.getByText("Available in M4").isVisible(), "Overview checklist: three steps done, SLAs marked for M4");
+  await list.getByText("Done").nth(3).waitFor({ timeout: 10000 });
+  check(await list.getByText("Done").count() === 4 && await list.getByText("Available in M4").count() === 0, "Overview checklist: all four steps done");
   await axeCheck(page, "overview with setup checklist (light)");
 
   // Phone width.

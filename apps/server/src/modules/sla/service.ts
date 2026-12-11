@@ -1,7 +1,7 @@
 import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 import { AppError, newId, PRIORITIES } from "@tickzy/shared";
-import { businessScheduleSchema, SLA_METRICS } from "@tickzy/shared/sla";
+import { businessScheduleSchema, OPENS_EACH_WEEK, opensEachWeek, SLA_METRICS } from "@tickzy/shared/sla";
 import { CHANNEL_KINDS, schema, withWorkspace, type Db, type Tx } from "@tickzy/db";
 import type { MemberContext } from "../../http/auth.ts";
 import { isUniqueViolation } from "../../lib/pg-errors.ts";
@@ -14,9 +14,10 @@ import { recalendarSla } from "./engine.ts";
  */
 const ScheduleRef = z.string().regex(/^bsc_[0-9A-HJKMNP-TV-Z]{26}$/);
 const AccountRef = z.string().regex(/^acc_[0-9A-HJKMNP-TV-Z]{26}$/);
-const Name = z.string().trim().min(1).max(80);
+export const Name = z.string().trim().min(1).max(80);
 
-export const ScheduleInput = z.object({ name: Name }).extend(businessScheduleSchema.shape).strict();
+// `.extend(shape)` drops the schema-level rule, so it is applied again here.
+export const ScheduleInput = z.object({ name: Name }).extend(businessScheduleSchema.shape).strict().refine(opensEachWeek, OPENS_EACH_WEEK);
 export const SchedulePatch = z.object({
   name: Name.optional(),
   timezone: businessScheduleSchema.shape.timezone.optional(),
@@ -25,7 +26,8 @@ export const SchedulePatch = z.object({
   archived: z.literal(true).optional(),
 }).strict();
 
-const Target = z.object({ minutes: z.number().int().min(1).max(366 * 24 * 60), schedule_ids: z.array(ScheduleRef).max(5).default([]) }).strict();
+export const TargetMinutes = z.number().int().min(1).max(366 * 24 * 60);
+const Target = z.object({ minutes: TargetMinutes, schedule_ids: z.array(ScheduleRef).max(5).default([]) }).strict();
 const Targets = z.object(Object.fromEntries(SLA_METRICS.map((m) => [m, Target.optional()])) as Record<(typeof SLA_METRICS)[number], z.ZodOptional<typeof Target>>).strict()
   .refine((t) => SLA_METRICS.some((m) => t[m]), "at least one target");
 const Conditions = z.object({
@@ -34,7 +36,7 @@ const Conditions = z.object({
   tier: z.array(z.string().trim().min(1).max(40)).max(20).optional(),
   account_ids: z.array(AccountRef).max(100).optional(),
 }).strict();
-const PauseIn = z.array(z.enum(["triage", "waiting_on_us", "waiting_on_customer", "blocked"])).max(4);
+export const PauseIn = z.array(z.enum(["triage", "waiting_on_us", "waiting_on_customer", "blocked"])).max(4);
 
 export const PolicyInput = z.object({
   name: Name, enabled: z.boolean().default(true), conditions: Conditions.default({}), targets: Targets,
@@ -77,6 +79,37 @@ export async function checkAccounts(tx: Tx, conditions: z.infer<typeof Condition
   if (found.length !== ids.length) throw new AppError("validation_failed", "Unknown account in conditions", [{ path: "conditions.account_ids", issue: "not found" }]);
 }
 
+/** Creates a schedule inside the caller's transaction (Settings › Business hours and the onboarding template). */
+export async function insertSchedule(tx: Tx, ctx: MemberContext, input: z.infer<typeof ScheduleInput>) {
+  const { name, ...definition } = input;
+  const id = newId("businessSchedule");
+  try {
+    const [row] = await tx.insert(schema.businessSchedules).values({ id, workspaceId: ctx.workspaceId, name, definition }).returning();
+    await audit(tx, ctx, "sla.schedule_created", "business_schedule", id, { name });
+    return scheduleDto(row!);
+  } catch (e) {
+    if (isUniqueViolation(e, "business_schedules_name_uniq")) throw nameTaken("A schedule", name);
+    throw e;
+  }
+}
+
+/** Creates a policy, last in the evaluation order, inside the caller's transaction. */
+export async function insertPolicy(tx: Tx, ctx: MemberContext, input: z.infer<typeof PolicyInput>) {
+  await checkSchedules(tx, input.targets);
+  await checkAccounts(tx, input.conditions);
+  const [{ next }] = await tx.select({ next: sql<number>`coalesce(max(${schema.slaPolicies.position}) + 1, 0)::int` }).from(schema.slaPolicies) as [{ next: number }];
+  const id = newId("slaPolicy");
+  try {
+    const [row] = await tx.insert(schema.slaPolicies).values({ id, workspaceId: ctx.workspaceId, name: input.name, position: next, enabled: input.enabled,
+      conditions: input.conditions, targets: input.targets, pauseResolutionIn: input.pause_resolution_in, warnPercent: input.warn_percent }).returning();
+    await audit(tx, ctx, "sla.policy_created", "sla_policy", id, { name: input.name });
+    return policyDto(row!);
+  } catch (e) {
+    if (isUniqueViolation(e, "sla_policies_name_uniq")) throw nameTaken("A policy", input.name);
+    throw e;
+  }
+}
+
 export function createSlaService(db: Db) {
   return {
     listSchedules: (ctx: MemberContext) => withWorkspace(db, ctx, async (tx) => ({
@@ -84,18 +117,7 @@ export function createSlaService(db: Db) {
         .orderBy(asc(sql`lower(${schema.businessSchedules.name})`), asc(schema.businessSchedules.id))).map(scheduleDto),
     })),
 
-    createSchedule: (ctx: MemberContext, input: z.infer<typeof ScheduleInput>) => withWorkspace(db, ctx, async (tx) => {
-      const { name, ...definition } = input;
-      const id = newId("businessSchedule");
-      try {
-        const [row] = await tx.insert(schema.businessSchedules).values({ id, workspaceId: ctx.workspaceId, name, definition }).returning();
-        await audit(tx, ctx, "sla.schedule_created", "business_schedule", id, { name });
-        return scheduleDto(row!);
-      } catch (e) {
-        if (isUniqueViolation(e, "business_schedules_name_uniq")) throw nameTaken("A schedule", name);
-        throw e;
-      }
-    }),
+    createSchedule: (ctx: MemberContext, input: z.infer<typeof ScheduleInput>) => withWorkspace(db, ctx, (tx) => insertSchedule(tx, ctx, input)),
 
     updateSchedule: (ctx: MemberContext, id: string, patch: z.infer<typeof SchedulePatch>) => withWorkspace(db, ctx, async (tx) => {
       const [row] = await tx.select().from(schema.businessSchedules).where(and(eq(schema.businessSchedules.id, id), isNull(schema.businessSchedules.archivedAt))).for("update");
@@ -105,7 +127,9 @@ export function createSlaService(db: Db) {
           .where(and(isNull(schema.slaPolicies.archivedAt), sql`jsonb_path_exists(${schema.slaPolicies.targets}, '$.*.schedule_ids[*] ? (@ == $id)', jsonb_build_object('id', ${id}::text))`));
         if (users.length) throw new AppError("conflict", `This schedule is used by ${users.map((u) => `"${u.name}"`).join(", ")}. Change those policies first.`);
       }
-      const definition = businessScheduleSchema.parse({ timezone: patch.timezone ?? row.definition.timezone, weekly: patch.weekly ?? row.definition.weekly, overrides: patch.overrides ?? row.definition.overrides });
+      const parsed = businessScheduleSchema.safeParse({ timezone: patch.timezone ?? row.definition.timezone, weekly: patch.weekly ?? row.definition.weekly, overrides: patch.overrides ?? row.definition.overrides });
+      if (!parsed.success) throw new AppError("validation_failed", "Invalid schedule", parsed.error.issues.map((i) => ({ path: i.path.join(".") || "weekly", issue: i.message })));
+      const definition = parsed.data;
       const hoursChanged = JSON.stringify(definition) !== JSON.stringify(row.definition);
       const now = new Date();
       try {
@@ -126,21 +150,7 @@ export function createSlaService(db: Db) {
         .orderBy(asc(schema.slaPolicies.position), asc(schema.slaPolicies.id))).map(policyDto),
     })),
 
-    createPolicy: (ctx: MemberContext, input: z.infer<typeof PolicyInput>) => withWorkspace(db, ctx, async (tx) => {
-      await checkSchedules(tx, input.targets);
-      await checkAccounts(tx, input.conditions);
-      const [{ next }] = await tx.select({ next: sql<number>`coalesce(max(${schema.slaPolicies.position}) + 1, 0)::int` }).from(schema.slaPolicies) as [{ next: number }];
-      const id = newId("slaPolicy");
-      try {
-        const [row] = await tx.insert(schema.slaPolicies).values({ id, workspaceId: ctx.workspaceId, name: input.name, position: next, enabled: input.enabled,
-          conditions: input.conditions, targets: input.targets, pauseResolutionIn: input.pause_resolution_in, warnPercent: input.warn_percent }).returning();
-        await audit(tx, ctx, "sla.policy_created", "sla_policy", id, { name: input.name });
-        return policyDto(row!);
-      } catch (e) {
-        if (isUniqueViolation(e, "sla_policies_name_uniq")) throw nameTaken("A policy", input.name);
-        throw e;
-      }
-    }),
+    createPolicy: (ctx: MemberContext, input: z.infer<typeof PolicyInput>) => withWorkspace(db, ctx, (tx) => insertPolicy(tx, ctx, input)),
 
     updatePolicy: (ctx: MemberContext, id: string, patch: z.infer<typeof PolicyPatch>) => withWorkspace(db, ctx, async (tx) => {
       const [row] = await tx.select().from(schema.slaPolicies).where(and(eq(schema.slaPolicies.id, id), isNull(schema.slaPolicies.archivedAt))).for("update");

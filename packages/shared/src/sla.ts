@@ -43,6 +43,9 @@ const isRealDate = (d: string): boolean => {
   return t.getUTCFullYear() === y && t.getUTCMonth() === m - 1 && t.getUTCDate() === day;
 };
 
+/** A schedule must open at some point in the week (shared by every schema that embeds a schedule's fields). */
+export const OPENS_EACH_WEEK = "open at least one hour a week";
+export const opensEachWeek = (s: { weekly: Record<Weekday, readonly unknown[]> }): boolean => WEEKDAYS.some((d) => s.weekly[d].length > 0);
 export const businessScheduleSchema = z.object({
   timezone: z.string().min(1).max(64).refine(isValidTimeZone, "unknown time zone"),
   weekly: z.object(Object.fromEntries(WEEKDAYS.map((d) => [d, dayHours])) as Record<Weekday, typeof dayHours>).strict(),
@@ -52,7 +55,7 @@ export const businessScheduleSchema = z.object({
     name: z.string().max(100).optional(),
     hours: dayHours,
   }).strict()).max(500).refine((o) => new Set(o.map((x) => x.date)).size === o.length, "one override per date"),
-}).strict().refine((s) => WEEKDAYS.some((d) => s.weekly[d].length > 0), "open at least one hour a week");
+}).strict().refine(opensEachWeek, OPENS_EACH_WEEK);
 export type BusinessSchedule = z.infer<typeof businessScheduleSchema>;
 
 /** A target's calendar: the schedules it counts in (any open). Empty = 24/7. */
