@@ -148,15 +148,19 @@ export interface SchedulePreview {
   examples: { label: string; due: number | null }[];
 }
 
-export const PREVIEW_TARGETS = [
+export interface PreviewTarget { label: string; minutes: number }
+export const PREVIEW_TARGETS: readonly PreviewTarget[] = [
   { label: "1 hour", minutes: 60 },
   { label: "4 hours", minutes: 240 },
   { label: "8 hours", minutes: 480 },
   { label: "24 hours", minutes: 1440 },
-] as const;
+];
 
-/** The next seven local days of a schedule and when example targets started now would be due (same engine as the server). */
-export function previewSchedule(s: BusinessSchedule, now: number): SchedulePreview {
+/**
+ * The next seven local days of a schedule and when targets started now would be due (same engine as the server).
+ * `targets`: the example targets (Settings), or a template's own targets (onboarding).
+ */
+export function previewSchedule(s: BusinessSchedule, now: number, targets: readonly PreviewTarget[] = PREVIEW_TARGETS): SchedulePreview {
   const tz = s.timezone;
   const today = localDate(tz, now);
   const overrides = new Map(s.overrides.map((o) => [o.date, o]));
@@ -186,7 +190,7 @@ export function previewSchedule(s: BusinessSchedule, now: number): SchedulePrevi
     nextChange,
     days,
     weekMinutes: Math.round(weekMs / 60_000),
-    examples: PREVIEW_TARGETS.map((t) => ({ label: t.label, due: addBusinessMs([s], now, t.minutes * 60_000) })),
+    examples: targets.map((t) => ({ label: t.label, due: addBusinessMs([s], now, t.minutes * 60_000) })),
   };
 }
 

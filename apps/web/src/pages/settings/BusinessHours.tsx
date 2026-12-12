@@ -294,7 +294,10 @@ function ScheduleEditor({ wsId, schedule }: { wsId: string | null; schedule: Sch
   );
 }
 
-function SchedulePreviewPanel({ preview, timezone, problems }: { preview: ReturnType<typeof previewSchedule> | null; timezone: string; problems: string[] }) {
+/** The schedule preview beside the editor; also used by onboarding's SLA template (T-403b-2) with the template's targets. */
+export function SchedulePreviewPanel({ preview, timezone, problems, examplesHeading = "A target started now would be due" }: {
+  preview: ReturnType<typeof previewSchedule> | null; timezone: string; problems: string[]; examplesHeading?: string;
+}) {
   const viewerZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
   return (
     <aside aria-labelledby="bsc-preview" className={`${card} flex flex-col gap-4 p-5 xl:sticky xl:top-4 xl:w-[22rem] xl:shrink-0`}>
@@ -331,7 +334,7 @@ function SchedulePreviewPanel({ preview, timezone, problems }: { preview: Return
           </table>
           <p className="m-0 text-[13px] text-muted">{formatMinutes(preview.weekMinutes)} open in the next 7 days.</p>
           <div className="flex flex-col gap-1.5">
-            <h4 className="m-0 text-[13px] font-semibold">A target started now would be due</h4>
+            <h4 className="m-0 text-[13px] font-semibold">{examplesHeading}</h4>
             <dl className="m-0 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-[13px]">
               {preview.examples.map((e) => (
                 <div key={e.label} className="contents">

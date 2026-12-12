@@ -1,4 +1,4 @@
-// Real-stack check of T-309 (onboarding steps 2–4, UX S11): a new workspace lands on /setup; Slack connects and comes
+// Real-stack check of T-309 (onboarding steps 2–4, UX S11; step 5 skipped — see e2e-sla-setup.cjs): a new workspace lands on /setup; Slack connects and comes
 // back to the setup step; a forwarding address and an invitation complete the other steps; Finish → Overview checklist.
 // Slack's Web API is a fake on :4600 and its authorize page is intercepted (as in e2e-slack.cjs).
 // Usage: node scripts/e2e-setup.cjs <server-log-path> <screenshot-dir>
@@ -80,7 +80,7 @@ const stepState = (page, title) => page.getByRole("navigation", { name: "Setup s
   // Team.
   await page.getByRole("button", { name: "Next: Invite your team" }).click();
   await page.getByRole("heading", { name: "Members & roles" }).waitFor();
-  check(await page.getByRole("button", { name: "Skip for now: Invite your team" }).count() === 0, "no Next on the last step");
+  check(await page.getByRole("button", { name: "Skip for now: Set business hours and SLAs" }).count() === 1, "the team step leads on to SLAs (step 5, T-403b-2)");
   await page.getByLabel("Email").fill(`colleague-${RUN}@example.com`);
   await page.getByRole("button", { name: /Send invit/ }).click();
   await stepState(page, "Invite your team").getByText("Done").waitFor({ timeout: 10000 });
@@ -89,6 +89,11 @@ const stepState = (page, title) => page.getByRole("navigation", { name: "Setup s
   await axeCheck(page, "setup, team step (dark, incl. contrast)");
   await page.emulateMedia({ colorScheme: "light" });
 
+  // SLA step (T-403b-2 has its own check, e2e-sla-setup.cjs): skipped here; it is the last step.
+  await page.getByRole("button", { name: "Next: Set business hours and SLAs" }).click();
+  await page.getByRole("heading", { name: "Business hours and a default SLA" }).waitFor();
+  check(await page.getByRole("button", { name: /^(Next|Skip for now):/ }).count() === 0, "no Next on the last step");
+
   // Finish → Overview, whose checklist reflects the same state.
   await page.getByRole("link", { name: "Finish setup" }).click();
   await page.getByRole("heading", { name: "Overview" }).waitFor();
@@ -96,7 +101,7 @@ const stepState = (page, title) => page.getByRole("navigation", { name: "Setup s
   await list.waitFor();
   await page.waitForFunction(() => document.querySelectorAll("[aria-labelledby=setup-title] li").length === 4);
   await list.getByText("Done").nth(2).waitFor({ timeout: 10000 });
-  check(await list.getByText("Done").count() === 3 && await list.getByText("Available in M4").isVisible(), "Overview checklist: three steps done, SLAs marked for M4");
+  check(await list.getByText("Done").count() === 3 && await list.getByRole("link", { name: "Set business hours and SLAs →" }).isVisible(), "Overview checklist: three steps done, SLAs still to do (links to setup)");
   await axeCheck(page, "overview with setup checklist (light)");
 
   // Phone width.

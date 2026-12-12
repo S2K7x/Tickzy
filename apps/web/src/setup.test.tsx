@@ -2,11 +2,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { mockApi, renderAt, SIGNED_IN } from "./test-utils.tsx";
 
-/** T-309 (UX S11 steps 2–4): guided setup after the workspace is created, and the Overview checklist. */
+/** T-309 + T-403b-2 (UX S11 steps 2–5): guided setup after the workspace is created, and the Overview checklist. */
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 const session = { "GET /v1/auth/session": { status: 200, body: SIGNED_IN } };
 const MAYA = { user_id: SIGNED_IN.user.id, email: "maya@acme.test", name: "Maya Chen", role: "admin", status: "active", joined_at: "" };
-const status = (o: { slack?: unknown; addresses?: unknown[]; inbound?: string | null; members?: unknown[]; invitations?: unknown[] } = {}) => ({
+const status = (o: { slack?: unknown; addresses?: unknown[]; inbound?: string | null; members?: unknown[]; invitations?: unknown[]; policies?: unknown[] } = {}) => ({
+  "GET /v1/sla/policies": { status: 200, body: { data: o.policies ?? [] } },
+  "GET /v1/business-schedules": { status: 200, body: { data: [] } },
   "GET /v1/channels/slack": { status: 200, body: { configured: true, connection: o.slack ?? null } },
   "GET /v1/channels/email/addresses": { status: 200, body: { inbound_domain: o.inbound === undefined ? "in.tickzy.test" : o.inbound, data: o.addresses ?? [] } },
   "GET /v1/channels/email/sending-domain": { status: 200, body: { configured: true, domain: null } },
@@ -37,12 +39,14 @@ describe("Setup (/setup)", () => {
     expect(await screen.findByText("Slack is connected.")).toBeTruthy();
     const steps = screen.getByRole("navigation", { name: "Setup steps" });
     await waitFor(() => expect(within(steps).getAllByText("Done")).toHaveLength(1));
-    expect(within(steps).getAllByText("Not done yet")).toHaveLength(2);
+    expect(within(steps).getAllByText("Not done yet")).toHaveLength(3);
     fireEvent.click(screen.getByRole("button", { name: "Next: Connect email" }));
     await waitFor(() => expect(router.state.location.search).toEqual({ step: "email" }));
     expect(await screen.findByRole("heading", { name: "Forwarding addresses" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Skip for now: Invite your team" }));
     expect(await screen.findByRole("heading", { name: "Members & roles" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Skip for now: Set business hours and SLAs" }));
+    expect(await screen.findByRole("heading", { name: "Business hours and a default SLA" })).toBeTruthy();
     fireEvent.click(screen.getByRole("link", { name: "Finish setup" }));
     await waitFor(() => expect(router.state.location.pathname).toBe("/"));
   });
@@ -66,13 +70,23 @@ describe("Overview setup checklist", () => {
   const zero = { counts: { open: 0, done: 0 }, kpis: { new_today: 0, new_yesterday: 0, waiting_on_us: 0, avg_wait_seconds: null, waiting_on_customer: 0, resolved_7d: 0, resolved_prev_7d: 0, median_first_response_seconds_7d: null },
     series: [] };
   it("marks connected steps done and links the rest to setup", async () => {
-    mockApi({ ...session, ...status({ slack: SLACK, invitations: [{ id: "inv_1" }] }), "GET /v1/issues/stats": { status: 200, body: zero } } as never);
+    mockApi({ ...session, ...status({ slack: SLACK, invitations: [{ id: "inv_1" }], policies: [{ id: "slp_1", enabled: false }] }), "GET /v1/issues/stats": { status: 200, body: zero } } as never);
     await renderAt("/");
     const setup = await screen.findByRole("region", { name: "Set up your workspace" });
     await waitFor(() => expect(within(setup).getAllByText("Done")).toHaveLength(2)); // Slack + team (an invitation is out)
     const link = within(setup).getByRole("link", { name: "Connect email →" });
     expect(link.getAttribute("href")).toBe("/setup?step=email");
     expect(within(setup).queryByRole("link", { name: "Connect Slack →" })).toBeNull();
-    expect(within(setup).getByText("Available in M4")).toBeTruthy();
+    // A disabled policy starts no clock: step 5 is not done yet and links to its setup step.
+    expect(within(setup).getByRole("link", { name: "Set business hours and SLAs →" }).getAttribute("href")).toBe("/setup?step=sla");
+    expect(within(setup).queryByText(/Available in/)).toBeNull();
+  });
+
+  it("an enabled SLA policy marks step 5 done", async () => {
+    mockApi({ ...session, ...status({ policies: [{ id: "slp_1", enabled: true }] }), "GET /v1/issues/stats": { status: 200, body: zero } } as never);
+    await renderAt("/");
+    const setup = await screen.findByRole("region", { name: "Set up your workspace" });
+    await waitFor(() => expect(within(setup).getAllByText("Done")).toHaveLength(1));
+    expect(within(setup).queryByRole("link", { name: "Set business hours and SLAs →" })).toBeNull();
   });
 });

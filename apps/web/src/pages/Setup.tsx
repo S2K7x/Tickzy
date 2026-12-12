@@ -5,12 +5,14 @@ import { btn } from "../components/ui.ts";
 import { SlackSettings } from "./settings/SlackSettings.tsx";
 import { EmailSettings } from "./settings/EmailSettings.tsx";
 import { Members } from "./settings/Members.tsx";
+import { SlaSetup } from "./SlaSetup.tsx";
 
-const TITLE: Record<SetupStep, string> = { slack: "Connect Slack", email: "Connect email", team: "Invite your team" };
+const TITLE: Record<SetupStep, string> = { slack: "Connect Slack", email: "Connect email", team: "Invite your team", sla: "Set business hours and SLAs" };
 const HINT: Record<SetupStep, string> = {
   slack: "Customer channels and a triage channel",
   email: "Forward your support address",
   team: "Agents and free collaborators",
+  sla: "Start from a template",
 };
 
 function stateText(s: SetupStatus[SetupStep]): string {
@@ -20,7 +22,8 @@ function stateText(s: SetupStatus[SetupStep]): string {
 }
 
 /**
- * Onboarding steps 2–4 (UX S11, T-309): connect Slack, connect email, invite the team — right after the workspace is
+ * Onboarding steps 2–5 (UX S11, T-309, T-403b-2): connect Slack, connect email, invite the team, business hours and a
+ * default SLA — right after the workspace is
  * created, and from the Overview checklist. Each step is the same panel as in Settings (one implementation), and its
  * state comes from the API. Every step can be skipped; nothing here is required to use Tickzy.
  */
@@ -42,7 +45,7 @@ export function Setup() {
     return (
       <section className="flex max-w-2xl flex-col gap-3">
         <h1 className="m-0 text-2xl font-semibold tracking-tight">Set up {current.name}</h1>
-        <p className="m-0 text-sm text-muted">Only admins can connect Slack and email or invite people. Ask an admin of this workspace.</p>
+        <p className="m-0 text-sm text-muted">Only admins can connect Slack and email, invite people or set SLAs. Ask an admin of this workspace.</p>
         <Link to="/inbox" className={`${btn.secondary} ${btn.lg} self-start no-underline`}>Open inbox</Link>
       </section>
     );
@@ -55,7 +58,7 @@ export function Setup() {
         <p className="m-0 text-sm text-muted">Connect the places your customers already reach you. You can skip any step and change everything later in Settings.</p>
       </div>
       <nav aria-label="Setup steps">
-        <ol className="m-0 grid list-none grid-cols-1 gap-2 p-0 sm:grid-cols-3">
+        <ol className="m-0 grid list-none grid-cols-1 gap-2 p-0 sm:grid-cols-2 lg:grid-cols-4">
           {SETUP_STEPS.map((s, i) => {
             const st = status[s];
             const active = s === step;
@@ -81,6 +84,7 @@ export function Setup() {
         {step === "slack" && <SlackSettings returnTo="setup" />}
         {step === "email" && <EmailSettings />}
         {step === "team" && <Members />}
+        {step === "sla" && <SlaSetup />}
       </div>
       <div className="flex flex-wrap items-center gap-2 border-t border-line pt-4">
         {prev && <button type="button" className={`${btn.ghost} ${btn.lg}`} onClick={() => go(prev)}>Back</button>}
