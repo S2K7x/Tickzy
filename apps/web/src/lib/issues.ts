@@ -261,7 +261,11 @@ export function describeEvent(e: TimelineEvent["event"], names: { member: (membe
       const why = REASONS[d.reason] ?? d.reason;
       return why ? `Status → ${to} · automatically, because ${why}` : `Status → ${to}`;
     }
-    case "issue.assigned": return d.to ? `Assigned to ${names.member(d.to) ?? "a teammate"}` : "Unassigned";
+    case "issue.assigned": {
+      if (!d.to) return "Unassigned";
+      const who = `Assigned to ${names.member(d.to) ?? "a teammate"}`;
+      return d.automation === "round_robin" ? `${who} · automatically, by the team's round-robin` : who;
+    }
     case "issue.updated": {
       const parts = Object.entries(d.changes ?? {}).map(([k, v]) => {
         const c = v as { to: unknown };

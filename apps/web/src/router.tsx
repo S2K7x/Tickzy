@@ -23,6 +23,7 @@ import { WidgetSettings } from "./pages/settings/WidgetSettings.tsx";
 import { NotificationSettings } from "./pages/settings/NotificationSettings.tsx";
 import { BusinessHoursPage } from "./pages/settings/BusinessHours.tsx";
 import { SlaPoliciesPage } from "./pages/settings/SlaPolicies.tsx";
+import { TeamsPage } from "./pages/settings/Teams.tsx";
 import { Unsubscribe } from "./pages/Unsubscribe.tsx";
 import { useCurrentWorkspace, useSession, useSignOut } from "./lib/session.ts";
 import { useTheme } from "./theme.ts";
@@ -112,6 +113,7 @@ const routeTree = rootRoute.addChildren([
   settingsRoute.addChildren([
     createRoute({ getParentRoute: () => settingsRoute, path: "/", component: () => <Navigate to="/settings/members" replace /> }),
     createRoute({ getParentRoute: () => settingsRoute, path: "members", component: Members }),
+    createRoute({ getParentRoute: () => settingsRoute, path: "teams", component: TeamsPage }),
     createRoute({ getParentRoute: () => settingsRoute, path: "api-tokens", component: ApiTokens }),
     createRoute({ getParentRoute: () => settingsRoute, path: "email", component: EmailSettings }),
     createRoute({ getParentRoute: () => settingsRoute, path: "slack", component: SlackSettings }),

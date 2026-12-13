@@ -10,6 +10,7 @@ import { after, decodeKeyset, encodeKeyset, type KeyColumn } from "../../lib/key
 import { changeStatus, createIssue, issueKey, recordEvent, type Issue } from "./domain.ts";
 import { authorName } from "../messages/service.ts";
 import { breachingCondition, NEXT_DUE, rematchSla, slaForIssues, type SlaDto } from "../sla/engine.ts";
+import { autoAssignByTeam } from "../teams/service.ts";
 
 export interface IssueDto {
   id: string; key: string; number: number; title: string;
@@ -248,6 +249,8 @@ async function applyUpdate(tx: Tx, ctx: MemberContext, ref: string, input: Updat
     if (labelDiff.added.length + labelDiff.removed.length) await recordEvent(tx, ctx.workspaceId, current.id, "issue.labels_changed", ctx.actor, labelDiff);
     await tx.insert(schema.outbox).values({ workspaceId: ctx.workspaceId, type: "issue.updated", payload: { issue_id: current.id, fields: [...Object.keys(changes), ...(reassigned ? ["assignee"] : []), ...(labelDiff.added.length + labelDiff.removed.length ? ["labels"] : [])] } });
   }
+  // Team round-robin (ADR-050): a new team and no assignee chosen in this request → the team's next member.
+  if ("team_id" in changes && input.assignee_membership_id === undefined) await autoAssignByTeam(tx, ctx.workspaceId, current.id);
   // The SLA policy depends on priority, channel and account (tier): re-match when one of them changed (ADR-046).
   if ("priority" in changes || "account_id" in changes) {
     const [after] = await tx.select().from(schema.issues).where(eq(schema.issues.id, current.id));
@@ -355,6 +358,7 @@ export function createIssuesService(db: Db, opts: IssuesServiceOptions = {}) {
         await tx.update(schema.issues).set(extra).where(eq(schema.issues.id, issue.id));
         if (input.labels?.length) await setLabels(tx, ctx.workspaceId, issue.id, input.labels);
         if (input.assignee_membership_id) await recordEvent(tx, ctx.workspaceId, issue.id, "issue.assigned", ctx.actor, { from: null, to: input.assignee_membership_id });
+        if (input.team_id && input.assignee_membership_id === undefined) await autoAssignByTeam(tx, ctx.workspaceId, issue.id);
         const [fresh] = await tx.select().from(schema.issues).where(eq(schema.issues.id, issue.id));
         return (await toDtos(tx, [fresh!]))[0]!;
       });

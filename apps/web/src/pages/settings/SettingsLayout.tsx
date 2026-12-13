@@ -2,6 +2,7 @@ import { Link, Outlet } from "@tanstack/react-router";
 
 const SECTIONS = [
   { to: "/settings/members", label: "Members & roles" },
+  { to: "/settings/teams", label: "Teams" },
   { to: "/settings/slack", label: "Slack" },
   { to: "/settings/email", label: "Email" },
   { to: "/settings/widget", label: "Chat widget" },

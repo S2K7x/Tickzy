@@ -3,9 +3,8 @@ import { AppError, newId } from "@tickzy/shared";
 import { schema, withWorkspace, type Db } from "@tickzy/db";
 import type { MemberContext } from "../../http/auth.ts";
 
-/** Labels and teams: the workspace taxonomy used to classify and route issues (FR-3.3). Archived entries are hidden. */
+/** Labels: the workspace taxonomy used to classify issues (FR-3.3). Archived labels are hidden. Teams: modules/teams. */
 export interface LabelDto { id: string; name: string; color: string; description: string | null; parent_id: string | null }
-export interface TeamDto { id: string; name: string }
 
 /** A pleasant, readable default palette for labels created without a colour (picked by name, so it is stable). */
 const PALETTE = ["#2563eb", "#7c3aed", "#db2777", "#dc2626", "#ea580c", "#ca8a04", "#16a34a", "#0d9488", "#0891b2", "#6b7280"] as const;
@@ -32,9 +31,5 @@ export function createTaxonomyService(db: Db) {
       }
       return toLabel(row);
     }),
-
-    listTeams: (ctx: MemberContext) => withWorkspace(db, ctx, async (tx) => ({
-      data: (await tx.select({ id: schema.teams.id, name: schema.teams.name }).from(schema.teams).where(isNull(schema.teams.archivedAt)).orderBy(asc(sql`lower(${schema.teams.name})`), asc(schema.teams.id))) as TeamDto[],
-    })),
   };
 }

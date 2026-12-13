@@ -6,7 +6,6 @@ import { requireMember, WorkspaceHeader } from "../../http/auth.ts";
 import { createTaxonomyService } from "./service.ts";
 
 const Label = z.object({ id: z.string(), name: z.string(), color: z.string(), description: z.string().nullable(), parent_id: z.string().nullable() });
-const Team = z.object({ id: z.string(), name: z.string() });
 
 export function taxonomyRoutes(db: Db) {
   const service = createTaxonomyService(db);
@@ -28,9 +27,5 @@ export function taxonomyRoutes(db: Db) {
         response: { 201: Label },
       },
     }, async (req, reply) => reply.code(201).send(await service.createLabel(await requireMember(db, req, "issues:write"), req.body)));
-
-    r.get("/v1/teams", {
-      schema: { tags: ["taxonomy"], summary: "Active teams, by name", headers: WorkspaceHeader, response: { 200: z.object({ data: z.array(Team) }) } },
-    }, async (req) => service.listTeams(await requireMember(db, req, "issues:read")));
   };
 }

@@ -4,7 +4,7 @@ import { schema, withWorkspace } from "@tickzy/db";
 import { auth, setupTestApp } from "../../test-helpers.ts";
 import { defaultLabelColor } from "./service.ts";
 
-/** Labels and teams (FR-3.3, T-209b). */
+/** Labels (FR-3.3, T-209b). Teams: modules/teams/teams.test.ts. */
 let t: Awaited<ReturnType<typeof setupTestApp>>;
 let alice: string; let vera: string; let carol: string;
 let ws: string; let otherWs: string;
@@ -21,13 +21,7 @@ beforeAll(async () => {
   otherWs = (await t.app.inject({ method: "POST", url: "/v1/workspaces", headers: auth(carol), payload: { name: "other", slug: "other", issue_prefix: "OTH" } })).json().id;
   await withWorkspace(t.database.db, { workspaceId: ws }, async (tx) => {
     await tx.insert(schema.memberships).values({ id: newId("membership"), workspaceId: ws, userId: vera, role: "viewer" });
-    await tx.insert(schema.teams).values([
-      { id: newId("team"), workspaceId: ws, name: "tier 2" },
-      { id: newId("team"), workspaceId: ws, name: "Billing" },
-      { id: newId("team"), workspaceId: ws, name: "Old", archivedAt: new Date() },
-    ]);
   });
-  await withWorkspace(t.database.db, { workspaceId: otherWs }, (tx) => tx.insert(schema.teams).values({ id: newId("team"), workspaceId: otherWs, name: "Secret team" }));
 });
 afterAll(async () => { await t.teardown(); });
 
@@ -60,11 +54,3 @@ describe("labels", () => {
   });
 });
 
-describe("teams", () => {
-  it("lists active teams of this workspace only, by name", async () => {
-    const res = await t.app.inject({ url: "/v1/teams", headers: H() });
-    expect(res.statusCode).toBe(200);
-    expect(res.json().data.map((x: { name: string }) => x.name)).toEqual(["Billing", "tier 2"]);
-    expect((await t.app.inject({ url: "/v1/teams", headers: H(vera) })).statusCode).toBe(200);
-  });
-});
