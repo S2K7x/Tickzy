@@ -62,11 +62,15 @@ export async function createIssue(tx: Tx, workspaceId: string, actor: EventActor
   return withSla!;
 }
 
+/** Built-in automations that change an issue's status (ADR-050); recorded as the event's reason and `automation`. */
+export type StatusAutomation = "auto_close";
+
 /**
- * Manual status change. `statusId` may name a custom status; its category decides the lifecycle.
- * `expectedVersion` enables optimistic concurrency (409 when someone changed the issue meanwhile).
+ * Status change by a person, a token or a built-in automation. `statusId` may name a custom status; its category
+ * decides the lifecycle. `expectedVersion` enables optimistic concurrency (409 when someone changed the issue
+ * meanwhile). `automation` names the built-in rule making the change (actor `system`, ADR-050).
  */
-export async function changeStatus(tx: Tx, workspaceId: string, actor: Actor, issueId: string, target: { statusId?: string; category?: StatusCategory }, opts: { expectedVersion?: number; now?: Date } = {}): Promise<Issue> {
+export async function changeStatus(tx: Tx, workspaceId: string, actor: EventActor, issueId: string, target: { statusId?: string; category?: StatusCategory }, opts: { expectedVersion?: number; now?: Date; automation?: StatusAutomation } = {}): Promise<Issue> {
   const [issue] = await tx.select().from(schema.issues).where(eq(schema.issues.id, issueId)).for("update");
   if (!issue) throw new AppError("not_found", "Issue not found");
   if (opts.expectedVersion !== undefined && opts.expectedVersion !== issue.version) {
@@ -103,7 +107,8 @@ export async function changeStatus(tx: Tx, workspaceId: string, actor: Actor, is
     version: issue.version + 1,
   }).where(eq(schema.issues.id, issueId)).returning();
   await recordEvent(tx, workspaceId, issueId, "issue.status_changed", actor, {
-    from: { category: issue.statusCategory, status_id: issue.statusId }, to: { category, status_id: statusId }, reason: "manual",
+    from: { category: issue.statusCategory, status_id: issue.statusId }, to: { category, status_id: statusId },
+    ...(opts.automation ? { reason: opts.automation, automation: opts.automation } : { reason: "manual" }),
   });
   if (category !== issue.statusCategory) {
     await applySlaEvents(tx, workspaceId, issue, [{ type: "status_changed", at: now.getTime(), from: issue.statusCategory, to: category }]);

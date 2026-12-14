@@ -251,6 +251,7 @@ export { SLA_METRIC_LABEL };
 /** Human sentence for a timeline event — every automatic change says why (ux-spec §2.5). */
 const REASONS: Record<string, string> = {
   team_replied: "the team replied", customer_replied: "the customer replied", reopened_by_customer: "the customer wrote again", manual: "",
+  auto_close: "it stayed resolved for 7 days",
 };
 export function describeEvent(e: TimelineEvent["event"], names: { member: (membershipId: string) => string | null }): string {
   const d = e.data as Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any

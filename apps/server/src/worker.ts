@@ -12,6 +12,7 @@ import type { Vault } from "./lib/vault.ts";
 import { purgeInboundEvents } from "./modules/ingest/processor.ts";
 import { runDueSlackErasures } from "./modules/slack/erasure.ts";
 import { runSlaChecks, SLA_CHECK_INTERVAL_MS } from "./modules/sla/checker.ts";
+import { AUTO_CLOSE_INTERVAL_MS, runAutoClose } from "./modules/issues/auto-close.ts";
 
 export interface Worker {
   stop(): Promise<void>;
@@ -49,8 +50,25 @@ export async function startWorker(deps: { database: Database; queue: JobQueue; c
   void checkSla();
   const slaTimer = setInterval(() => void checkSla(), SLA_CHECK_INTERVAL_MS);
   slaTimer.unref();
+  // Built-in auto-close of issues resolved 7 days ago (T-404b, ADR-050): every 10 min. One run at a time.
+  let closing = false;
+  const autoClose = async () => {
+    if (closing) return;
+    closing = true;
+    try {
+      await runAutoClose(deps.database.db, new Date(), { log: deps.log });
+    } catch (err) {
+      deps.log("auto-close failed", err);
+    } finally {
+      closing = false;
+    }
+  };
+  void autoClose();
+  const closeTimer = setInterval(() => void autoClose(), AUTO_CLOSE_INTERVAL_MS);
+  closeTimer.unref();
   return {
     async stop() {
+      clearInterval(closeTimer);
       clearInterval(slaTimer);
       clearInterval(purgeTimer);
       await relay.stop();
