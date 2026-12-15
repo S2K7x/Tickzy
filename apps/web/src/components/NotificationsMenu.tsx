@@ -55,7 +55,7 @@ export function NotificationsMenu({ workspaceId, className }: { workspaceId: str
           ) : !q.data ? (
             <p className="px-4 py-6 text-[14px] text-muted">Loading…</p>
           ) : q.data.data.length === 0 ? (
-            <p className="px-4 py-6 text-[14px] text-muted">No notifications yet. SLA warnings and breaches on your issues appear here.</p>
+            <p className="px-4 py-6 text-[14px] text-muted">No notifications yet. Issues assigned to you and SLA warnings and breaches on your issues appear here.</p>
           ) : (
             <ul className="min-h-0 flex-1 overflow-y-auto py-1">
               {q.data.data.map((n) => (
@@ -63,7 +63,7 @@ export function NotificationsMenu({ workspaceId, className }: { workspaceId: str
                   <button type="button" onClick={() => openOne(n)} className="flex w-full items-start gap-3 px-4 py-2.5 text-left hover:bg-surface-2">
                     <span aria-hidden="true" className={`mt-[7px] h-2 w-2 shrink-0 rounded-full ${n.read_at ? "bg-transparent" : "bg-danger"}`} />
                     <span className="min-w-0 flex-1">
-                      <span className={`block text-[13px] font-semibold ${n.type === "sla.breached" ? "text-danger" : "text-warn"}`}>{notificationHeadline(n)}</span>
+                      <span className={`block text-[13px] font-semibold ${n.type === "sla.breached" ? "text-danger" : n.type === "sla.warning" ? "text-warn" : "text-accent-fg"}`}>{notificationHeadline(n)}</span>
                       <span className="block truncate text-[14px] text-fg">{n.issue.key} · {n.issue.title}</span>
                       <span className="block text-[12px] text-muted">{relativeTime(n.created_at)}{n.read_at ? "" : " · unread"}</span>
                     </span>

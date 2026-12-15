@@ -6,9 +6,10 @@ import { SLA_METRIC_LABEL } from "./issues.ts";
 /** In-app notifications (T-402b-2, ADR-047): GET /v1/notifications, POST /v1/notifications/read. */
 export interface AppNotification {
   id: string;
-  type: "sla.warning" | "sla.breached";
+  type: "sla.warning" | "sla.breached" | "issue.assigned";
   issue: { id: string; key: string; title: string };
-  data: { metric: string | null; due_at: string | null };
+  /** SLA: metric and deadline. Assignment (T-404c): who assigned it, or the automation that did. */
+  data: { metric: string | null; due_at: string | null; by?: string | null; automation?: string | null };
   created_at: string;
   read_at: string | null;
 }
@@ -34,8 +35,12 @@ export function useMarkRead(ws: string | null) {
   });
 }
 
-/** One line saying what happened, e.g. "SLA breached · first response". */
+/** One line saying what happened, e.g. "SLA breached · first response" or "Assigned to you by Alice". */
 export function notificationHeadline(n: Pick<AppNotification, "type" | "data">): string {
+  if (n.type === "issue.assigned") {
+    if (n.data.automation === "round_robin") return "Assigned to you · round-robin";
+    return n.data.by ? `Assigned to you by ${n.data.by}` : "Assigned to you";
+  }
   const metric = (n.data.metric && SLA_METRIC_LABEL[n.data.metric]) || "target";
   return n.type === "sla.breached" ? `SLA breached · ${metric}` : `SLA due soon · ${metric}`;
 }

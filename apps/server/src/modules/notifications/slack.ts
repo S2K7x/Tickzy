@@ -4,7 +4,7 @@ import { schema, withWorkspace, type Db, type Tx } from "@tickzy/db";
 import { SlackApiError, type SlackApi } from "../../lib/slack-api.ts";
 import { connectionContext, type Vault } from "../../lib/vault.ts";
 import { escapeSlack } from "../slack/delivery-adapter.ts";
-import { deliverable, describeSla, when, type SkipReason } from "./deliverable.ts";
+import { deliverable, describeNotification, describeSla, when, type SkipReason } from "./deliverable.ts";
 
 /**
  * SLA notifications in Slack (T-402b-3b, FR-5.4, ADR-049), on top of the in-app rows (ADR-047):
@@ -50,7 +50,7 @@ export async function sendNotificationDm(deps: SlackNotifyDeps, job: { workspace
     }
     // Claimed in the same transaction: a failed post rolls it back (retry); a refused one keeps it (no retry storm).
     await tx.update(schema.notifications).set({ slackSentAt: sql`now()` }).where(eq(schema.notifications.id, d.row.id));
-    const { headline, detail } = describeSla(d.row);
+    const { headline, detail } = describeNotification(d.row);
     const text = [
       `*${headline}* — <${origin}/inbox?issue=${encodeURIComponent(d.row.issueId)}|${d.key}> ${escapeSlack(d.issue.title)}`,
       escapeSlack(detail),

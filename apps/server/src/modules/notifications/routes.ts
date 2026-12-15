@@ -14,7 +14,7 @@ const NotificationId = z.string().regex(/^ntf_[0-9A-HJKMNP-TV-Z]{26}$/);
 const Notification = z.object({
   id: z.string(), type: z.enum(NOTIFICATION_TYPES),
   issue: z.object({ id: z.string(), key: z.string(), title: z.string() }),
-  data: z.object({ metric: z.enum(SLA_METRICS).nullable(), due_at: z.string().nullable() }),
+  data: z.object({ metric: z.enum(SLA_METRICS).nullable(), due_at: z.string().nullable(), by: z.string().nullable(), automation: z.string().nullable() }),
   created_at: z.string(), read_at: z.string().nullable(),
 });
 
@@ -53,10 +53,10 @@ export function notificationRoutes(db: Db) {
         response: { 200: Preferences },
       },
     }, async (req) => service.setPreferences(await requireMember(db, req, "issues:read"), req.body));
-    // One-click unsubscribe from an SLA email, without signing in: the random token is the capability.
+    // One-click unsubscribe from a notification email, without signing in: the random token is the capability.
     r.post("/v1/notification-preferences/unsubscribe", {
       schema: {
-        tags: ["notifications"], summary: "Stop SLA emails using the link from one (no sign-in)", security: [],
+        tags: ["notifications"], summary: "Stop notification emails using the link from one (no sign-in)", security: [],
         body: z.object({ workspace_id: z.string().max(40), token: z.string().max(64) }).strict(),
         response: { 200: z.object({ unsubscribed: z.literal(true) }) },
       },

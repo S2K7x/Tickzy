@@ -12,7 +12,7 @@ import type { SlackApi } from "../lib/slack-api.ts";
 import type { Vault } from "../lib/vault.ts";
 import { postTriageThread } from "../modules/slack/triage.ts";
 import type { EmailTransport } from "../lib/email.ts";
-import { notifySlaEvent } from "../modules/notifications/service.ts";
+import { notifyAssignment, notifySlaEvent } from "../modules/notifications/service.ts";
 import { sendNotificationEmail } from "../modules/notifications/email.ts";
 import { postSlaThreadNotice, sendNotificationDm } from "../modules/notifications/slack.ts";
 import { notifyUnseenReplies, WIDGET_NOTIFY_DELAY_MS, widgetReplyToCheck } from "../modules/widget/notify.ts";
@@ -52,6 +52,7 @@ export function registerConsumers(deps: { database: Database; queue: JobQueue; c
     .subscribe("message.delivered", WIDGET_REPLY_QUEUE)
     .subscribe("sla.warning", NOTIFY_QUEUE)
     .subscribe("sla.breached", NOTIFY_QUEUE)
+    .subscribe("issue.assigned", NOTIFY_QUEUE)
     .subscribe("notification.created", NOTIFY_EMAIL_QUEUE)
     .subscribe("notification.created", NOTIFY_SLACK_QUEUE)
     .subscribe("sla.warning", SLACK_SLA_NOTICE_QUEUE)
@@ -91,8 +92,11 @@ export function registerConsumers(deps: { database: Database; queue: JobQueue; c
           { startAfter: Date.now() + (deps.widgetEmail.delayMs ?? WIDGET_NOTIFY_DELAY_MS) });
       }, { concurrency: 2 });
       // T-402b-2: SLA warnings and breaches → in-app notifications for the people who own the issue (ADR-047).
+      // T-404c: an assignment → an "assigned to you" notification for the new assignee (ADR-051).
       await deps.queue.work<OutboxJob>(NOTIFY_QUEUE, async (job) => {
-        await notifySlaEvent(deps.database.db, { workspaceId: job.data.workspace_id, type: job.data.type, payload: job.data.payload });
+        const ev = { workspaceId: job.data.workspace_id, type: job.data.type, payload: job.data.payload };
+        if (ev.type === "issue.assigned") await notifyAssignment(deps.database.db, ev);
+        else await notifySlaEvent(deps.database.db, ev);
       }, { concurrency: 2 });
       // T-402b-3a: each new notification is also emailed to its recipient unless they opted out (ADR-048). One
       // transaction per email with its own claim, so a retry after a partial failure only sends the rest.

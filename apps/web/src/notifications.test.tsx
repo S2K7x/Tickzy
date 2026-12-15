@@ -92,3 +92,24 @@ describe("notifications bell", () => {
     expect(notificationHeadline({ type: "sla.breached", data: { metric: null, due_at: null } })).toBe("SLA breached · target");
   });
 });
+
+describe("assigned-to-you notifications (T-404c)", () => {
+  it("say who assigned the issue, or that round-robin did, and pass axe in the panel", async () => {
+    const assigned = (id: string, data: AppNotification["data"], key: string) =>
+      n({ id, type: "issue.assigned", issue: { id: `iss_${key}`, key, title: "Refund for Globex" }, data });
+    expect(notificationHeadline({ type: "issue.assigned", data: { metric: null, due_at: null, by: "Dana Reyes", automation: null } })).toBe("Assigned to you by Dana Reyes");
+    expect(notificationHeadline({ type: "issue.assigned", data: { metric: null, due_at: null, by: null, automation: "round_robin" } })).toBe("Assigned to you · round-robin");
+    expect(notificationHeadline({ type: "issue.assigned", data: { metric: null, due_at: null, by: null, automation: null } })).toBe("Assigned to you");
+    mockApi({ ...base, "GET /v1/notifications?limit=30": { status: 200, body: { data: [
+      assigned("ntf_01JD0000000000000000000011", { metric: null, due_at: null, by: "Dana Reyes", automation: null }, "ACME-20"),
+      assigned("ntf_01JD0000000000000000000012", { metric: null, due_at: null, by: null, automation: "round_robin" }, "ACME-21"),
+    ], unread_count: 2, next_cursor: null } } });
+    await renderAt("/search");
+    fireEvent.click(await screen.findByRole("button", { name: "Notifications, 2 unread" }));
+    const panel = screen.getByRole("region", { name: "Notifications" });
+    const items = within(panel).getAllByRole("listitem").map((li) => li.textContent);
+    expect(items[0]).toBe("Assigned to you by Dana ReyesACME-20 · Refund for Globex2m · unread");
+    expect(items[1]).toMatch(/^Assigned to you · round-robinACME-21/);
+    expect((await axe.run(panel)).violations).toEqual([]);
+  });
+});

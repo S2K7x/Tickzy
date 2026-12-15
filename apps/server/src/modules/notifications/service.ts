@@ -1,13 +1,13 @@
 import { and, desc, eq, inArray, isNull, lt, ne, sql } from "drizzle-orm";
-import { AppError, newId } from "@tickzy/shared";
+import { AppError, isId, newId } from "@tickzy/shared";
 import { SLA_METRICS, type SlaMetric } from "@tickzy/shared/sla";
 import { schema, withWorkspace, type Db, type NotificationType, type Tx } from "@tickzy/db";
 import type { MemberContext } from "../../http/auth.ts";
 import { preferencesOf } from "./deliverable.ts";
 
 /**
- * In-app notifications (T-402b-2, FR-5.4, ADR-047). The worker turns announcements (today: SLA warnings and
- * breaches) into one personal row per recipient; members list theirs and mark them read. Recipients of an SLA
+ * In-app notifications (T-402b-2, FR-5.4, ADR-047). The worker turns announcements (SLA warnings and breaches;
+ * assignments, T-404c/ADR-051) into one personal row per recipient; members list theirs and mark them read. Recipients of an SLA
  * announcement: the assignee; an unassigned issue → the active members of its team; no team (or nobody active in it)
  * → every active admin and agent. Ignored issues never notify (FR-3.1).
  */
@@ -15,8 +15,9 @@ export interface NotificationDto {
   id: string;
   type: NotificationType;
   issue: { id: string; key: string; title: string };
-  /** SLA announcements: the metric and its deadline. */
-  data: { metric: SlaMetric | null; due_at: string | null };
+  /** SLA announcements: the metric and its deadline. Assignments: who assigned it (a person's name, or null) and the
+   * built-in automation that did (e.g. "round_robin"), if any. */
+  data: { metric: SlaMetric | null; due_at: string | null; by: string | null; automation: string | null };
   created_at: string;
   read_at: string | null;
 }
@@ -82,6 +83,47 @@ export async function notifySlaEvent(db: Db, ev: { workspaceId: string; type: st
   });
 }
 
+/** Assignments by these built-in automations (ADR-050) are announced with their name; others are not trusted. */
+const AUTOMATIONS = ["round_robin"] as const;
+
+/**
+ * Consumer of `issue.assigned` (outbox → queue `notify`; T-404c, FR-3.4, ADR-051): one "assigned to you" row for the
+ * new assignee — unless they assigned it to themselves, they are no longer an active member who works issues, the issue
+ * has been reassigned or unassigned since (only the current assignment is announced), or it is ignored. Idempotent per
+ * assignment (the timeline event id). The email and Slack consumers take the row from `notification.created`.
+ */
+export async function notifyAssignment(db: Db, ev: { workspaceId: string; type: string; payload: Record<string, unknown> }): Promise<number> {
+  if (ev.type !== "issue.assigned") return 0;
+  const issueId = String(ev.payload.issue_id ?? "");
+  const to = String(ev.payload.to ?? "");
+  const eventId = Number(ev.payload.event_id);
+  if (!isId(issueId, "issue") || !isId(to, "membership") || !Number.isSafeInteger(eventId) || eventId < 1) return 0;
+  const actorType = String(ev.payload.actor_type ?? "");
+  const actorId = typeof ev.payload.actor_id === "string" ? ev.payload.actor_id : null;
+  const automation = AUTOMATIONS.find((a) => a === ev.payload.automation) ?? null;
+  return withWorkspace(db, { workspaceId: ev.workspaceId }, async (tx) => {
+    const [issue] = await tx.select({ statusCategory: schema.issues.statusCategory, assigneeMembershipId: schema.issues.assigneeMembershipId })
+      .from(schema.issues).where(eq(schema.issues.id, issueId));
+    if (!issue || issue.statusCategory === "ignored" || issue.assigneeMembershipId !== to) return 0;
+    const [userId] = await activeUsers(tx, [to], NOTIFIABLE_ROLES);
+    if (!userId) return 0;
+    if (actorType === "user" && actorId === userId) return 0; // you know you took it
+    let by: string | null = null;
+    if (actorType === "user" && actorId) {
+      const [u] = await tx.select({ name: schema.users.name, email: schema.users.email }).from(schema.users).where(eq(schema.users.id, actorId));
+      by = (u?.name.trim() || u?.email || "").slice(0, 120) || null;
+    }
+    const id = newId("notification");
+    const r = await tx.insert(schema.notifications).values({
+      id, workspaceId: ev.workspaceId, userId, type: "issue.assigned", issueId,
+      data: { by, automation, actor_type: actorType.slice(0, 20) }, dedupeKey: `issue.assigned:${eventId}`,
+    }).onConflictDoNothing();
+    if (!r.rowCount) return 0;
+    await tx.insert(schema.outbox).values({ workspaceId: ev.workspaceId, type: "notification.created", payload: { issue_id: issueId, notifications: [{ id, user_id: userId }] } });
+    return 1;
+  });
+}
+
 function requireUser(ctx: MemberContext): string {
   if (!ctx.userId) throw new AppError("forbidden", "Notifications belong to people; API tokens cannot read them");
   return ctx.userId;
@@ -114,7 +156,10 @@ export function createNotificationsService(db: Db) {
       return {
         data: page.map(({ n: r, issueTitle, number, prefix }): NotificationDto => ({
           id: r.id, type: r.type, issue: { id: r.issueId, key: `${prefix}-${number}`, title: issueTitle },
-          data: { metric: (r.data.metric as SlaMetric | undefined) ?? null, due_at: (r.data.due_at as string | undefined) ?? null },
+          data: {
+            metric: (r.data.metric as SlaMetric | undefined) ?? null, due_at: (r.data.due_at as string | undefined) ?? null,
+            by: typeof r.data.by === "string" ? r.data.by : null, automation: typeof r.data.automation === "string" ? r.data.automation : null,
+          },
           created_at: r.createdAt.toISOString(), read_at: r.readAt?.toISOString() ?? null,
         })),
         unread_count: count?.c ?? 0,

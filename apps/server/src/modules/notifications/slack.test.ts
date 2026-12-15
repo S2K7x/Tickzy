@@ -13,7 +13,7 @@ import { createVault, localKeyWrapper, parseKeyring, type Vault } from "../../li
 import { runSlaChecks } from "../sla/checker.ts";
 import { changeStatus } from "../issues/domain.ts";
 import { postTriageThread } from "../slack/triage.ts";
-import { registerConsumers, NOTIFY_SLACK_QUEUE, SLACK_SLA_NOTICE_QUEUE, type OutboxJob } from "../../jobs/consumers.ts";
+import { registerConsumers, NOTIFY_QUEUE, NOTIFY_SLACK_QUEUE, SLACK_SLA_NOTICE_QUEUE, type OutboxJob } from "../../jobs/consumers.ts";
 import { notifySlaEvent } from "./service.ts";
 import { postSlaThreadNotice, sendNotificationDm } from "./slack.ts";
 
@@ -290,6 +290,19 @@ describe("SLA notifications in Slack (FR-5.4)", () => {
     expect(await postSlaThreadNotice(deps(), { workspaceId: ws, type: "issue.created", payload: { issue_id: plain.id, target_id: "x" } })).toBe("ignored");
     // Another workspace cannot reach this thread with a forged event.
     expect(await postSlaThreadNotice(deps(), { workspaceId: otherWs, type: "sla.warning", payload: { issue_id: issue.id, target_id: "forged" } })).toBe("no_thread");
+  });
+
+  it("an assignment (T-404c, ADR-051) is DM'd to the new assignee, with who did it, and posts nothing in the triage thread", async () => {
+    const issue = await create("Refund <@U0BOB> please");
+    lastOutbox = await maxOutbox();
+    expect((await api("PATCH", `/v1/issues/${issue.key}`, bob, { assignee_membership_id: mem[alice] })).statusCode).toBe(200);
+    for (const r of await outbox(lastOutbox, ["issue.assigned"])) await handlers[NOTIFY_QUEUE]!(job(r));
+    await deliver();
+    const [dm] = dmsTo("U0ALICE");
+    expect(String(dm!.text)).toContain(`*Assigned to you* — <${ORIGIN}/inbox?issue=${issue.id}|${issue.key}> Refund &lt;@U0BOB&gt; please`);
+    expect(String(dm!.text)).toContain("bob@example.com assigned this issue to you.");
+    expect(threadPosts()).toEqual([]);
+    expect(dmsTo("U0ALICE")).toHaveLength(1);
   });
 
   it("RLS: notices are tenant-isolated and written once; Slack erasure removes them with the thread", async () => {

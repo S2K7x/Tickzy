@@ -83,7 +83,7 @@ async function until(fn, timeoutMs = 120000) {
   check(cfg.status === 200, "triage channel chosen");
 
   await page.goto(`${BASE}/settings/notifications`);
-  const box = page.getByRole("checkbox", { name: "Message me in Slack about SLA warnings and breaches" });
+  const box = page.getByRole("checkbox", { name: "Message me in Slack when an issue is assigned to me and about SLA warnings and breaches" });
   await box.waitFor({ timeout: 10000 });
   check(await box.isChecked(), "Slack messages are on by default");
   check(await page.getByText(`A direct message from the Tickzy app to your Slack account with the address ${EMAIL}.`, { exact: false }).count() === 1, "the page says where Slack messages go");
@@ -106,7 +106,7 @@ async function until(fn, timeoutMs = 120000) {
 
   // Turn Slack off: the next breach arrives in-app and in its thread, but no DM.
   await box.click();
-  await page.getByText("SLA messages in Slack are off.").waitFor({ timeout: 10000 });
+  await page.getByText("Notification messages in Slack are off.").waitFor({ timeout: 10000 });
   check((await call("GET", "/v1/notification-preferences")).body.slack_sla === false, "turned off in Settings (server agrees)");
   check((await call("GET", "/v1/notification-preferences")).body.email_sla === true, "email choice untouched");
   const before = dms().length;
@@ -119,7 +119,7 @@ async function until(fn, timeoutMs = 120000) {
   check(posts.filter((p) => p.channel === "G0TRIAGE" && p.thread_ts && p.thread_ts !== threadTs).length === 2, "…the second issue's own thread still got its two notices");
 
   await box.click();
-  await page.getByText("SLA messages in Slack are on.").waitFor({ timeout: 10000 });
+  await page.getByText("Notification messages in Slack are on.").waitFor({ timeout: 10000 });
   check((await call("GET", "/v1/notification-preferences")).body.slack_sla === true, "turned back on");
   await page.getByRole("button", { name: "Switch to dark mode" }).click();
   await axeCheck(page, "notification settings with Slack (dark)");

@@ -2,7 +2,7 @@
 // (console email: the server log is the mailbox). Usage: node scripts/e2e-notification-email.cjs <server-log> <shots>
 // Journey: Settings › Notifications shows the email choice (on) → an urgent issue with a 1-minute first response is
 // warned, then breached, by the worker → both emails arrive with the issue link and an unsubscribe link → the link,
-// opened signed out, changes nothing until "Stop SLA emails" is pressed → the setting is off → a later breach is
+// opened signed out, changes nothing until "Stop notification emails" is pressed → the setting is off → a later breach is
 // notified in-app but NOT emailed → turning emails back on in Settings works. Light/dark/phone, axe.
 const fs = require("fs");
 const path = require("path");
@@ -41,7 +41,7 @@ async function waitForMails(to, after, n, timeoutMs = 120000) {
   }, [method, url, body, ws]);
 
   await page.goto(`${BASE}/settings/notifications`);
-  const box = page.getByRole("checkbox", { name: "Email me SLA warnings and breaches" });
+  const box = page.getByRole("checkbox", { name: "Email me when an issue is assigned to me and about SLA warnings and breaches" });
   await box.waitFor();
   check(await box.isChecked(), "SLA emails are on by default");
   check(await page.getByText(`Sent to ${email}.`).count() === 1, "the page shows where emails go");
@@ -63,7 +63,7 @@ async function waitForMails(to, after, n, timeoutMs = 120000) {
   // The link, opened signed out (a phone's mail app): nothing changes until the button is pressed.
   const out = await (await browser.newContext({ viewport: { width: 390, height: 844 } })).newPage();
   await out.goto(unsub);
-  const stop = out.getByRole("button", { name: "Stop SLA emails" });
+  const stop = out.getByRole("button", { name: "Stop notification emails" });
   await stop.waitFor({ timeout: 10000 });
   check(!out.url().includes("#"), "the token left the address bar");
   check((await call("GET", "/v1/notification-preferences")).body.email_sla === true, "opening the link changed nothing");
@@ -71,7 +71,7 @@ async function waitForMails(to, after, n, timeoutMs = 120000) {
   check(await noOverflow(out), "unsubscribe page fits the phone");
   await out.screenshot({ path: path.join(shots, "unsubscribe.png") });
   await stop.click();
-  await out.getByRole("heading", { name: "SLA emails stopped" }).waitFor({ timeout: 10000 });
+  await out.getByRole("heading", { name: "Notification emails stopped" }).waitFor({ timeout: 10000 });
   check((await call("GET", "/v1/notification-preferences")).body.email_sla === false, "after pressing it, SLA emails are off");
   await out.screenshot({ path: path.join(shots, "unsubscribe-done.png") });
 
@@ -93,7 +93,7 @@ async function waitForMails(to, after, n, timeoutMs = 120000) {
 
   // Turn them back on from Settings.
   await box.click();
-  await page.getByText("SLA emails are on.").waitFor({ timeout: 10000 });
+  await page.getByText("Notification emails are on.").waitFor({ timeout: 10000 });
   check((await call("GET", "/v1/notification-preferences")).body.email_sla === true, "turned back on in Settings (server agrees)");
   await page.getByRole("button", { name: "Switch to dark mode" }).click();
   await axeCheck(page, "notification settings (dark)");

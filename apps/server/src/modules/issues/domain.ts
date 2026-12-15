@@ -26,7 +26,15 @@ export type EventActor = Actor | { type: "system" | "ai" | "contact"; id: string
 
 /** Appends to the issue timeline (append-only table). */
 export async function recordEvent(tx: Tx, workspaceId: string, issueId: string, type: string, actor: EventActor, data: Record<string, unknown>) {
-  await tx.insert(schema.issueEvents).values({ workspaceId, issueId, type, actorType: actor.type, actorId: actor.id, data });
+  const [ev] = await tx.insert(schema.issueEvents).values({ workspaceId, issueId, type, actorType: actor.type, actorId: actor.id, data }).returning({ id: schema.issueEvents.id });
+  // Every assignment (manual, API, bulk, round-robin) passes here: announce it so the new assignee is notified
+  // (T-404c, ADR-051). The event id makes the notification idempotent per assignment.
+  if (type === "issue.assigned" && typeof data.to === "string") {
+    await tx.insert(schema.outbox).values({ workspaceId, type: "issue.assigned", payload: {
+      issue_id: issueId, event_id: ev!.id, to: data.to, actor_type: actor.type, actor_id: actor.id,
+      automation: typeof data.automation === "string" ? data.automation : null,
+    } });
+  }
 }
 
 export interface CreateIssueInput {

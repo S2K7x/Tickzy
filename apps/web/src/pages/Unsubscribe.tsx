@@ -14,7 +14,7 @@ function captureLink(): { workspace_id: string; token: string } | null {
 }
 
 /**
- * Unsubscribe link of an SLA email (T-402b-3a, ADR-048). Works signed in or out. Nothing changes until the button is
+ * Unsubscribe link of a notification email (T-402b-3a, ADR-048; assignments too since T-404c, ADR-051). Works signed in or out. Nothing changes until the button is
  * pressed: link scanners and prefetchers open pages but do not press buttons.
  */
 export function Unsubscribe() {
@@ -27,17 +27,17 @@ export function Unsubscribe() {
   }
   if (stop.isSuccess) {
     return (
-      <AuthLayout title="SLA emails stopped" subtitle="You will no longer get SLA warning and breach emails from this workspace. In-app notifications continue.">
+      <AuthLayout title="Notification emails stopped" subtitle="You will no longer get emails about assignments or SLA warnings and breaches from this workspace. In-app notifications continue.">
         <p role="status" className="m-0 text-sm text-muted">Changed your mind? Turn them back on in Settings › Notifications.</p>
         <Link to="/settings/notifications" className="text-sm font-semibold text-accent-fg no-underline">Open notification settings</Link>
       </AuthLayout>
     );
   }
   return (
-    <AuthLayout title="Stop SLA emails?" subtitle="You will no longer get an email when an SLA target in this workspace is due soon or breached. In-app notifications continue.">
+    <AuthLayout title="Stop notification emails?" subtitle="You will no longer get an email when an issue in this workspace is assigned to you or an SLA target is due soon or breached. In-app notifications continue.">
       {stop.isError && <p role="alert" className="m-0 text-sm text-danger">{errorMessage(stop.error)}</p>}
       <button type="button" className={primaryButtonClass} disabled={stop.isPending} onClick={() => stop.mutate()}>
-        {stop.isPending ? "Stopping…" : "Stop SLA emails"}
+        {stop.isPending ? "Stopping…" : "Stop notification emails"}
       </button>
       {home}
     </AuthLayout>

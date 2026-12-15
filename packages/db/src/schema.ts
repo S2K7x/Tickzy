@@ -484,8 +484,8 @@ export const slaTargets = pgTable("sla_targets", {
   updatedAt: ts("updated_at").notNull().defaultNow(),
 });
 
-/** In-app notifications (T-402b-2, 0027, ADR-047): personal to their recipient (RLS on app_user_id()). */
-export const NOTIFICATION_TYPES = ["sla.warning", "sla.breached"] as const;
+/** In-app notifications (T-402b-2, 0027, ADR-047; assignment T-404c, 0031): personal to their recipient (RLS on app_user_id()). */
+export const NOTIFICATION_TYPES = ["sla.warning", "sla.breached", "issue.assigned"] as const;
 export type NotificationType = (typeof NOTIFICATION_TYPES)[number];
 export const notifications = pgTable("notifications", {
   id: text("id").primaryKey(),

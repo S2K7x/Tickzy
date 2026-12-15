@@ -46,6 +46,15 @@ export async function deliverable(tx: Tx, job: { workspaceId: string; notificati
 /** "2026-12-09 14:00 UTC" from an ISO timestamp. */
 export const when = (iso: string | null) => (iso ? `${iso.slice(0, 16).replace("T", " ")} UTC` : null);
 
+/** Headline and one-line detail of any notification, shared by email and Slack. */
+export function describeNotification(row: { type: string; data: Record<string, unknown> }) {
+  if (row.type !== "issue.assigned") return describeSla(row);
+  const by = typeof row.data.by === "string" && row.data.by ? row.data.by : null;
+  const detail = row.data.automation === "round_robin" ? "The team's round-robin assigned this issue to you."
+    : by ? `${by} assigned this issue to you.` : "This issue was assigned to you.";
+  return { breached: false, headline: "Assigned to you", detail };
+}
+
 /** Headline and one-line detail of an SLA notification, shared by email and Slack. */
 export function describeSla(row: { type: string; data: Record<string, unknown> }) {
   const metric = SLA_METRIC_LABEL[String(row.data.metric)] ?? "target";
