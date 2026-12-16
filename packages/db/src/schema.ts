@@ -1,7 +1,7 @@
 import { PRIORITIES, STATUS_CATEGORIES } from "@tickzy/shared";
 import { ROLES, type Role } from "@tickzy/shared/permissions";
 import type { BusinessSchedule } from "@tickzy/shared/sla";
-import { bigserial, bigint, boolean, customType, inet, integer, jsonb, pgTable, primaryKey, text, timestamp } from "drizzle-orm/pg-core";
+import { bigserial, bigint, boolean, customType, date, inet, integer, jsonb, pgTable, primaryKey, text, timestamp } from "drizzle-orm/pg-core";
 
 const customBytea = customType<{ data: Buffer }>({ dataType: () => "bytea" });
 
@@ -510,3 +510,32 @@ export const notificationPreferences = pgTable("notification_preferences", {
   unsubscribeToken: text("unsubscribe_token").notNull(),
   updatedAt: ts("updated_at").notNull().defaultNow(),
 }, (t) => [primaryKey({ columns: [t.workspaceId, t.userId] })]);
+
+/** Analytics rollups (T-405, 0032, ADR-052): one row per workspace, UTC day and channel, recomputed by the worker. */
+export const metricsDaily = pgTable("metrics_daily", {
+  workspaceId: text("workspace_id").notNull(),
+  day: date("day", { mode: "string" }).notNull(),
+  channel: text("channel").notNull(),
+  created: integer("created").notNull().default(0),
+  firstResponses: integer("first_responses").notNull().default(0),
+  firstResponseSeconds: integer("first_response_seconds").array().notNull().default([]),
+  resolved: integer("resolved").notNull().default(0),
+  resolutionSeconds: integer("resolution_seconds").array().notNull().default([]),
+  slaFirstResponseMet: integer("sla_first_response_met").notNull().default(0),
+  slaFirstResponseMissed: integer("sla_first_response_missed").notNull().default(0),
+  slaNextResponseMet: integer("sla_next_response_met").notNull().default(0),
+  slaNextResponseMissed: integer("sla_next_response_missed").notNull().default(0),
+  slaFollowUpMet: integer("sla_follow_up_met").notNull().default(0),
+  slaFollowUpMissed: integer("sla_follow_up_missed").notNull().default(0),
+  slaResolutionMet: integer("sla_resolution_met").notNull().default(0),
+  slaResolutionMissed: integer("sla_resolution_missed").notNull().default(0),
+  computedAt: ts("computed_at").notNull().defaultNow(),
+}, (t) => [primaryKey({ columns: [t.workspaceId, t.day, t.channel] })]);
+
+/** Days whose rollups must be recomputed (0032): written only by triggers on issues and sla_targets. */
+export const metricsDirty = pgTable("metrics_dirty", {
+  id: bigserial("id", { mode: "number" }).primaryKey(),
+  workspaceId: text("workspace_id").notNull(),
+  day: date("day", { mode: "string" }).notNull(),
+  createdAt: ts("created_at").notNull().defaultNow(),
+});

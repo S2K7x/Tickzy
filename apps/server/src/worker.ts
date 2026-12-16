@@ -13,6 +13,7 @@ import { purgeInboundEvents } from "./modules/ingest/processor.ts";
 import { runDueSlackErasures } from "./modules/slack/erasure.ts";
 import { runSlaChecks, SLA_CHECK_INTERVAL_MS } from "./modules/sla/checker.ts";
 import { AUTO_CLOSE_INTERVAL_MS, runAutoClose } from "./modules/issues/auto-close.ts";
+import { METRICS_ROLLUP_INTERVAL_MS, runMetricsRollup } from "./modules/analytics/rollup.ts";
 
 export interface Worker {
   stop(): Promise<void>;
@@ -66,8 +67,28 @@ export async function startWorker(deps: { database: Database; queue: JobQueue; c
   void autoClose();
   const closeTimer = setInterval(() => void autoClose(), AUTO_CLOSE_INTERVAL_MS);
   closeTimer.unref();
+  // Analytics rollups (T-405, ADR-052): every minute, the days marked dirty; up to 20 batches per run. One run at a time.
+  let rolling = false;
+  const rollup = async () => {
+    if (rolling) return;
+    rolling = true;
+    try {
+      for (let i = 0; i < 20; i++) {
+        const { days, failed } = await runMetricsRollup(deps.database.db, { limit: 500, log: deps.log });
+        if (days + failed < 500) break;
+      }
+    } catch (err) {
+      deps.log("metrics rollup failed", err);
+    } finally {
+      rolling = false;
+    }
+  };
+  void rollup();
+  const rollupTimer = setInterval(() => void rollup(), METRICS_ROLLUP_INTERVAL_MS);
+  rollupTimer.unref();
   return {
     async stop() {
+      clearInterval(rollupTimer);
       clearInterval(closeTimer);
       clearInterval(slaTimer);
       clearInterval(purgeTimer);
