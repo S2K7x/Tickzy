@@ -1,3 +1,5 @@
+// Must stay the first import: configures zod before any schema exists (no eval probe under the CSP, ADR-029).
+import "@tickzy/shared/strict-csp";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { RouterProvider } from "@tanstack/react-router";

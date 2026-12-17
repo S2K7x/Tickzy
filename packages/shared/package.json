@@ -27,6 +27,10 @@
     "./sla": {
       "types": "./src/sla.ts",
       "default": "./src/sla.ts"
+    },
+    "./strict-csp": {
+      "types": "./src/strict-csp.ts",
+      "default": "./src/strict-csp.ts"
     }
   },
   "scripts": {
