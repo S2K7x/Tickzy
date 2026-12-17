@@ -11,7 +11,8 @@ const { check, axeCheck, noOverflow, signUpWithWorkspace, finish } = createRun(l
   const ctx = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
   const page = await ctx.newPage();
   await signUpWithWorkspace(page, `ov-${stamp}@example.com`, "Northbank Support", `ov-${stamp}`);
-  check(await page.getByRole("region", { name: "Set up your workspace" }).isVisible(), "empty workspace: setup checklist, zero KPIs");
+  // The checklist appears once stats have loaded (the Overview also loads Performance now) — wait, don't sample.
+  check(await page.getByRole("region", { name: "Set up your workspace" }).waitFor({ timeout: 10000 }).then(() => true, () => false), "empty workspace: setup checklist, zero KPIs");
 
   const ws = await page.evaluate(() => localStorage.getItem("tickzy.workspace"));
   const call = (method, url, body) => page.evaluate(async ([m, u, b, w]) => {

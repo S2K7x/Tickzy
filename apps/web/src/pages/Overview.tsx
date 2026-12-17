@@ -14,6 +14,7 @@ import { MiniChart } from "../components/MiniChart.tsx";
 import { CheckCircleIcon, ClockIcon, FileIcon, FilterIcon, HourglassIcon, SearchIcon, ZapIcon } from "../components/icons.tsx";
 import { btn, card, segmented } from "../components/ui.ts";
 import { useShell } from "../components/AppShell.tsx";
+import { PerformanceSection } from "./overview-performance.tsx";
 
 /** Setup checklist for a workspace with no issues yet (ux-spec S1 empty state / S11, T-309). States come from the API. */
 const STEPS: { title: string; detail: string; step: SetupStep }[] = [
@@ -53,7 +54,7 @@ function SetupChecklist({ wsId, isAdmin }: { wsId: string | null; isAdmin: boole
   );
 }
 
-/** Overview (ux-spec S1, design v2): KPI strip from real stats + "All issues" table. No placeholder numbers. */
+/** Overview (ux-spec S1, design v2): today's KPI strip, Performance over a range (T-406) and the "All issues" table. No placeholder numbers. */
 export function Overview() {
   const session = useSession();
   const { current } = useCurrentWorkspace(session.data);
@@ -74,6 +75,7 @@ export function Overview() {
       </div>
       <KpiStrip stats={stats.data} loading={stats.isPending} />
       {stats.data && stats.data.counts.open + stats.data.counts.done === 0 && <SetupChecklist wsId={ws} isAdmin={current?.role === "admin"} />}
+      <PerformanceSection ws={ws} />
       <IssuesTable ws={ws} stats={stats.data} />
     </div>
   );
