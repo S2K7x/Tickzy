@@ -5,7 +5,7 @@ import { SLA_METRICS } from "@tickzy/shared/sla";
 import { CHANNEL_KINDS, type Db } from "@tickzy/db";
 import { requireMember, WorkspaceHeader } from "../../http/auth.ts";
 import { csv } from "../issues/routes.ts";
-import { createAnalyticsService } from "./service.ts";
+import { ACCOUNT_SIGNALS, createAnalyticsService } from "./service.ts";
 
 /** A real calendar day `YYYY-MM-DD` between 2000 and 2100 (UTC). */
 export const Day = z.string().regex(/^(20\d\d|2100)-\d\d-\d\d$/, "expected YYYY-MM-DD")
@@ -19,6 +19,11 @@ const Totals = z.object({
   sla: Compliance.extend({ by_metric: z.object(Object.fromEntries(SLA_METRICS.map((m) => [m, Compliance])) as Record<(typeof SLA_METRICS)[number], typeof Compliance>) }),
 });
 const Channel = z.enum(CHANNEL_KINDS);
+const RangeQuery = z.object({
+  from: Day.optional().describe("first UTC day, included (default: 29 days before `to`)"),
+  to: Day.optional().describe("last UTC day, included (default: today)"),
+  channel: csv(CHANNEL_KINDS).optional().describe("only issues from these channels"),
+}).strict();
 
 /** Analytics (T-405, FR-10.1, ADR-052). Definitions: docs/blueprint/metrics-definitions.md. */
 export function analyticsRoutes(db: Db, opts: { now?: () => Date } = {}) {
@@ -28,11 +33,7 @@ export function analyticsRoutes(db: Db, opts: { now?: () => Date } = {}) {
     r.get("/v1/analytics/overview", {
       schema: {
         tags: ["analytics"], summary: "Overview metrics for a range of UTC days (default: the last 30), with the previous period of the same length", headers: WorkspaceHeader,
-        querystring: z.object({
-          from: Day.optional().describe("first UTC day, included (default: 29 days before `to`)"),
-          to: Day.optional().describe("last UTC day, included (default: today)"),
-          channel: csv(CHANNEL_KINDS).optional().describe("only issues from these channels"),
-        }).strict(),
+        querystring: RangeQuery,
         response: { 200: z.object({
           range: z.object({ from: z.string(), to: z.string(), days: z.number() }),
           previous_range: z.object({ from: z.string(), to: z.string() }),
@@ -46,5 +47,29 @@ export function analyticsRoutes(db: Db, opts: { now?: () => Date } = {}) {
         }) },
       },
     }, async (req) => service.overview(await requireMember(db, req, "issues:read"), req.query));
+
+    r.get("/v1/analytics/attention", {
+      schema: {
+        tags: ["analytics"], summary: "Accounts needing attention and top product areas for a range of UTC days (T-406b, ADR-053)", headers: WorkspaceHeader,
+        querystring: RangeQuery,
+        response: { 200: z.object({
+          range: z.object({ from: z.string(), to: z.string(), days: z.number() }),
+          previous_range: z.object({ from: z.string(), to: z.string() }),
+          channels: z.array(Channel).nullable(),
+          accounts: z.object({
+            total: z.number().describe("accounts with at least one signal (the list shows the first 10)"),
+            data: z.array(z.object({
+              id: z.string(), name: z.string(), tier: z.string().nullable(),
+              open_issues: z.number(), breaching: z.number(), urgent_open: z.number(), created: z.number(), created_previous: z.number(),
+              signals: z.array(z.enum(ACCOUNT_SIGNALS)),
+            })),
+          }),
+          product_areas: z.object({
+            created: z.number().describe("issues created in the range"), unset: z.number().describe("of those, without a product area"),
+            data: z.array(z.object({ product_area: z.string(), created: z.number(), previous: z.number(), open: z.number() })),
+          }),
+        }) },
+      },
+    }, async (req) => service.attention(await requireMember(db, req, "issues:read"), req.query));
   };
 }

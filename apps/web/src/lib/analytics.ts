@@ -101,3 +101,47 @@ export function overviewCsv(o: AnalyticsOverview): string {
 }
 
 export const channelName = (c: Channel) => CHANNEL_LABEL[c];
+
+/** `GET /v1/analytics/attention` (T-406b, ADR-053). Definitions: docs/blueprint/metrics-definitions.md. */
+export type AccountSignal = "sla_breach" | "urgent_open" | "volume_spike";
+export interface AttentionAccount {
+  id: string; name: string; tier: string | null;
+  open_issues: number; breaching: number; urgent_open: number; created: number; created_previous: number;
+  signals: AccountSignal[];
+}
+export interface ProductAreaRow { product_area: string; created: number; previous: number; open: number }
+export interface AnalyticsAttention {
+  range: { from: string; to: string; days: number };
+  previous_range: { from: string; to: string };
+  channels: Channel[] | null;
+  accounts: { total: number; data: AttentionAccount[] };
+  product_areas: { created: number; unset: number; data: ProductAreaRow[] };
+}
+
+export function attentionPath(days: number, channel: Channel | "", now: Date = new Date()): string {
+  const { from, to } = rangeFor(days, now);
+  return `/v1/analytics/attention?from=${from}&to=${to}${channel ? `&channel=${channel}` : ""}`;
+}
+
+export function useAnalyticsAttention(ws: string | null, days: RangeDays, channel: Channel | "") {
+  const path = attentionPath(days, channel);
+  return useQuery({
+    queryKey: ["analytics", ws, "attention", path],
+    queryFn: () => api<AnalyticsAttention>(path, { workspaceId: ws }),
+    enabled: !!ws,
+    refetchInterval: 60_000,
+  });
+}
+
+/** Plain words for each signal (colour is never the only signal). */
+export function signalText(a: AttentionAccount, s: AccountSignal): string {
+  if (s === "sla_breach") return a.breaching === 1 ? "1 issue with SLA at risk" : `${a.breaching} issues with SLA at risk`;
+  if (s === "urgent_open") return a.urgent_open === 1 ? "1 urgent open issue" : `${a.urgent_open} urgent open issues`;
+  return `${a.created} new issues vs ${a.created_previous} before`;
+}
+
+/** "↑ 3", "↓ 1", "no change" — new issues in a product area vs the previous period. */
+export function countDelta(now: number, before: number): { text: string; up: boolean | null } {
+  if (now === before) return { text: "no change", up: null };
+  return { text: `${now > before ? "↑" : "↓"} ${Math.abs(now - before)}`, up: now > before };
+}

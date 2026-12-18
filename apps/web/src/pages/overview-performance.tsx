@@ -7,11 +7,13 @@ import {
 } from "../lib/analytics.ts";
 import { CheckCircleIcon, FileIcon, SparkIcon, ZapIcon } from "../components/icons.tsx";
 import { btn, card, segmented } from "../components/ui.ts";
+import { AttentionSection } from "./overview-attention.tsx";
 
 /**
  * Overview › Performance (ux-spec S1, FR-10.1, T-406): range + channel filter + export, four KPI cards with a
  * delta vs the previous period, volume by channel and first response by day. Every number comes from
- * `GET /v1/analytics/overview`; each card shows its definition (docs/blueprint/metrics-definitions.md).
+ * `GET /v1/analytics/overview`; each card shows its definition (docs/blueprint/metrics-definitions.md). The attention
+ * lists below (T-406b) follow the same range and channel.
  */
 export function PerformanceSection({ ws }: { ws: string | null }) {
   const [days, setDays] = useState<RangeDays>(30);
@@ -87,6 +89,7 @@ export function PerformanceSection({ ws }: { ws: string | null }) {
           </div>
         </>
       )}
+      <AttentionSection ws={ws} days={days} channel={channel} />
     </section>
   );
 }

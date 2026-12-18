@@ -3,7 +3,8 @@ import { cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import axe from "axe-core";
 import { mockApi, renderAt, SIGNED_IN } from "./test-utils.tsx";
-import { formatRate, overviewCsv, overviewPath, rangeFor, volumeBuckets, type AnalyticsOverview, type SeriesDay } from "./lib/analytics.ts";
+import { attentionPath, formatRate, overviewCsv, overviewPath, rangeFor, volumeBuckets, type AnalyticsOverview, type SeriesDay } from "./lib/analytics.ts";
+import { listQuery } from "./lib/issues.ts";
 
 const STATS = {
   counts: { open: 7, waiting_on_us: 3, waiting_on_customer: 2, mine: 1, unassigned: 4, done: 12 },
@@ -38,6 +39,9 @@ const base = (over: Parameters<typeof mockApi>[0] = {}) => mockApi({
   "GET /v1/issues?status=triage,waiting_on_us,waiting_on_customer,blocked&sort=newest&limit=50": { status: 200, body: { data: [], next_cursor: null } },
   "GET /v1/members": { status: 200, body: { data: [] } },
   [`GET ${overviewPath(30, "")}`]: { status: 200, body: overview(30) },
+  // The attention lists below Performance (T-406b) have their own tests (overview-attention.test.tsx).
+  [`GET /v1/issues?${listQuery("breaching", "sla")}&limit=10`]: { status: 200, body: { data: [], next_cursor: null } },
+  [`GET ${attentionPath(30, "")}`]: { status: 200, body: { accounts: { total: 0, data: [] }, product_areas: { created: 0, unset: 0, data: [] } } },
   ...over,
 });
 

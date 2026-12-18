@@ -3,6 +3,7 @@ import { AppError } from "@tickzy/shared";
 import { SLA_METRICS, type SlaMetric } from "@tickzy/shared/sla";
 import { withWorkspace, type ChannelKind, type Db, type Tx } from "@tickzy/db";
 import type { MemberContext } from "../../http/auth.ts";
+import { breachingCondition } from "../sla/engine.ts";
 
 /** Longest range one overview request may cover, in days. */
 export const MAX_RANGE_DAYS = 366;
@@ -82,6 +83,34 @@ async function totals(tx: Tx, ws: string, from: string, to: string, channels: Ch
   };
 }
 
+/** Signals that put an account on "Accounts needing attention" (ADR-053; metrics-definitions.md). */
+export const ACCOUNT_SIGNALS = ["sla_breach", "urgent_open", "volume_spike"] as const;
+export type AccountSignal = (typeof ACCOUNT_SIGNALS)[number];
+/** A volume spike: at least this many issues created in the range … */
+export const SPIKE_MIN_CREATED = 3;
+/** … and at least this many times the previous period. */
+export const SPIKE_FACTOR = 2;
+export const ATTENTION_ACCOUNTS_LIMIT = 10;
+export const TOP_PRODUCT_AREAS_LIMIT = 8;
+
+export interface Attention {
+  range: { from: string; to: string; days: number };
+  previous_range: { from: string; to: string };
+  channels: ChannelKind[] | null;
+  accounts: {
+    total: number;
+    data: { id: string; name: string; tier: string | null; open_issues: number; breaching: number; urgent_open: number; created: number; created_previous: number; signals: AccountSignal[] }[];
+  };
+  product_areas: {
+    created: number; unset: number;
+    data: { product_area: string; created: number; previous: number; open: number }[];
+  };
+}
+
+/** Start of a UTC day as a timestamptz expression. */
+const dayStart = (d: string) => sql`${d}::date::timestamp AT TIME ZONE 'UTC'`;
+const dayEnd = (d: string) => sql`(${d}::date + 1)::timestamp AT TIME ZONE 'UTC'`;
+
 /** Analytics overview (T-405, FR-10.1, ADR-052): read from the `metrics_daily` rollups only, plus the live open count. */
 export function createAnalyticsService(db: Db, opts: { now?: () => Date } = {}) {
   return {
@@ -119,6 +148,71 @@ export function createAnalyticsService(db: Db, opts: { now?: () => Date } = {}) 
           series: series.map((d) => ({ day: d.day, created: num(d.created), created_by_channel: d.created_by_channel, resolved: num(d.resolved), first_responses: num(d.first_responses), median_first_response_seconds: secOrNull(d.median_frt) })),
           ai_resolution_rate: null,
           freshness: { pending_days: num(fresh!.pending), computed_at: fresh!.computed_at ? new Date(fresh!.computed_at).toISOString() : null },
+        };
+      });
+    },
+
+    /**
+     * Overview attention lists (T-406b, ADR-053): accounts needing attention and top product areas, live from `issues`
+     * (open issues and issues created in the range or the previous period only). Definitions: metrics-definitions.md.
+     */
+    async attention(ctx: MemberContext, input: { from?: string | undefined; to?: string | undefined; channel?: ChannelKind[] | undefined }): Promise<Attention> {
+      const range = resolveRange(input, opts.now?.() ?? new Date());
+      const channels = input.channel?.length ? [...new Set(input.channel)] : null;
+      const inRange = sql`created_at >= ${dayStart(range.from)} AND created_at < ${dayEnd(range.to)}`;
+      const inPrevious = sql`created_at >= ${dayStart(range.prevFrom)} AND created_at < ${dayStart(range.from)}`;
+      return withWorkspace(db, ctx, async (tx) => {
+        const ws = ctx.workspaceId;
+        const accounts = (await tx.execute(sql`
+          WITH a AS (
+            SELECT account_id,
+              count(*) FILTER (WHERE ${OPEN})::int AS open_issues,
+              count(*) FILTER (WHERE ${breachingCondition()})::int AS breaching,
+              count(*) FILTER (WHERE ${OPEN} AND priority = 'urgent')::int AS urgent_open,
+              count(*) FILTER (WHERE ${inRange})::int AS created,
+              count(*) FILTER (WHERE ${inPrevious})::int AS created_previous
+            FROM issues
+            WHERE workspace_id = ${ws} AND account_id IS NOT NULL AND status_category <> 'ignored'
+              AND (${OPEN} OR created_at >= ${dayStart(range.prevFrom)}) ${channelCond(channels, sql`channel_kind`)}
+            GROUP BY account_id
+          )
+          SELECT ac.id, ac.name, ac.tier, a.open_issues, a.breaching, a.urgent_open, a.created, a.created_previous, count(*) OVER ()::int AS total
+          FROM a JOIN accounts ac ON ac.workspace_id = ${ws} AND ac.id = a.account_id AND ac.deleted_at IS NULL
+          WHERE a.breaching > 0 OR a.urgent_open > 0 OR (a.created >= ${SPIKE_MIN_CREATED} AND a.created >= ${SPIKE_FACTOR} * a.created_previous)
+          ORDER BY a.breaching DESC, a.urgent_open DESC, (a.created - a.created_previous) DESC, a.open_issues DESC, lower(ac.name), ac.id
+          LIMIT ${ATTENTION_ACCOUNTS_LIMIT}`)).rows as { id: string; name: string; tier: string | null; open_issues: number; breaching: number; urgent_open: number; created: number; created_previous: number; total: number }[];
+        const areas = (await tx.execute(sql`
+          SELECT product_area,
+            count(*) FILTER (WHERE ${inRange})::int AS created,
+            count(*) FILTER (WHERE ${inPrevious})::int AS previous,
+            count(*) FILTER (WHERE ${inRange} AND ${OPEN})::int AS open
+          FROM issues
+          WHERE workspace_id = ${ws} AND status_category <> 'ignored' AND product_area IS NOT NULL
+            AND created_at >= ${dayStart(range.prevFrom)} AND created_at < ${dayEnd(range.to)} ${channelCond(channels, sql`channel_kind`)}
+          GROUP BY product_area HAVING count(*) FILTER (WHERE ${inRange}) > 0
+          ORDER BY created DESC, product_area
+          LIMIT ${TOP_PRODUCT_AREAS_LIMIT}`)).rows as { product_area: string; created: number; previous: number; open: number }[];
+        const [tot] = (await tx.execute(sql`SELECT count(*)::int AS created, count(*) FILTER (WHERE product_area IS NULL)::int AS unset
+          FROM issues WHERE workspace_id = ${ws} AND status_category <> 'ignored' AND ${inRange} ${channelCond(channels, sql`channel_kind`)}`)).rows as { created: number; unset: number }[];
+        return {
+          range: { from: range.from, to: range.to, days: range.days },
+          previous_range: { from: range.prevFrom, to: range.prevTo },
+          channels,
+          accounts: {
+            total: num(accounts[0]?.total),
+            data: accounts.map((a) => {
+              const row = { open_issues: num(a.open_issues), breaching: num(a.breaching), urgent_open: num(a.urgent_open), created: num(a.created), created_previous: num(a.created_previous) };
+              const signals: AccountSignal[] = [];
+              if (row.breaching > 0) signals.push("sla_breach");
+              if (row.urgent_open > 0) signals.push("urgent_open");
+              if (row.created >= SPIKE_MIN_CREATED && row.created >= SPIKE_FACTOR * row.created_previous) signals.push("volume_spike");
+              return { id: a.id, name: a.name, tier: a.tier, ...row, signals };
+            }),
+          },
+          product_areas: {
+            created: num(tot!.created), unset: num(tot!.unset),
+            data: areas.map((p) => ({ product_area: p.product_area, created: num(p.created), previous: num(p.previous), open: num(p.open) })),
+          },
         };
       });
     },

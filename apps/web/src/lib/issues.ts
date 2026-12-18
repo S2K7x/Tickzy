@@ -79,7 +79,7 @@ export const STATUS_LABEL: Record<StatusCategory, string> = {
 };
 export const PRIORITY_LABEL: Record<Priority, string> = { urgent: "Urgent", high: "High", normal: "Normal", low: "Low" };
 
-const issuesKey = (ws: string | null) => ["issues", ws] as const;
+export const issuesKey = (ws: string | null) => ["issues", ws] as const;
 const REFRESH_MS = 15_000; // polling fallback while the realtime socket is down (T-208)
 
 export const CHANNEL_LABEL: Record<Issue["channel"], string> = { slack: "Slack", email: "Email", widget: "Chat", api: "API", ui: "Web" };
