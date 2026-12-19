@@ -37,9 +37,9 @@ function blocks(list: Block[], img: Images): ReactNode {
         const items = b.items.map((it, j) => <li key={j} className="[&>div]:mt-1">{it.length === 1 && it[0]!.t === "p" ? inlines(it[0]!.c, img) : <div className="flex flex-col gap-1">{blocks(it, img)}</div>}</li>);
         return b.ordered ? <ol key={i} className="list-decimal pl-5">{items}</ol> : <ul key={i} className="list-disc pl-5">{items}</ul>;
       }
-      case "quote": return <blockquote key={i} className="flex flex-col gap-2 border-l-2 border-line pl-3 text-muted">{blocks(b.c, img)}</blockquote>;
+      case "quote": return <blockquote key={i} className="flex flex-col gap-2 border-l-2 border-current/30 pl-3 opacity-80">{blocks(b.c, img)}</blockquote>;
       // Focusable so keyboard users can scroll wide logs (WCAG 2.1.1, axe scrollable-region-focusable).
-      case "pre": return <pre key={i} tabIndex={0} role="region" aria-label="Preformatted text" className="overflow-x-auto whitespace-pre rounded-md bg-bg px-2.5 py-2 font-mono text-[13px] focus-visible:outline-2 focus-visible:outline-primary">{b.v}</pre>;
+      case "pre": return <pre key={i} tabIndex={0} role="region" aria-label="Preformatted text" className="overflow-x-auto whitespace-pre rounded-md bg-bg px-2.5 py-2 font-mono text-[13px] text-fg focus-visible:outline-2 focus-visible:outline-primary">{b.v}</pre>;
       case "hr": return <hr key={i} className="border-line" />;
     }
   });
@@ -72,7 +72,7 @@ const IMAGE_STATE: Record<Attachment["state"], string> = {
 
 function marked(v: string, m: string[]): ReactNode {
   let node: ReactNode = v;
-  if (m.includes("code")) node = <code className="rounded bg-bg px-1 font-mono text-[0.9em]">{node}</code>;
+  if (m.includes("code")) node = <code className="rounded bg-bg px-1 font-mono text-[0.9em] text-fg">{node}</code>;
   if (m.includes("b")) node = <strong>{node}</strong>;
   if (m.includes("i")) node = <em>{node}</em>;
   if (m.includes("s")) node = <s>{node}</s>;

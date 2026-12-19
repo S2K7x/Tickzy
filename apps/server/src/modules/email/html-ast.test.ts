@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { parseMessageDoc, safeHref } from "@tickzy/shared/message-ast";
-import { docText, emailHtmlToDoc, formattedEmail } from "./html-ast.ts";
+import { docText, parseMessageDoc, safeHref } from "@tickzy/shared/message-ast";
+import { emailHtmlToDoc, formattedEmail } from "./html-ast.ts";
 
 /** T-302b (ADR-035, TM-7, SEC-5): email HTML → allowlisted MessageDoc. */
 const doc = (html: string) => emailHtmlToDoc(html).doc;

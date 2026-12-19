@@ -134,10 +134,12 @@ describe("Slack triage threads (T-307)", () => {
 
   it("a teammate's reply in the thread becomes an internal note (never delivered, status unchanged)", async () => {
     const before = (await t.owner.query("SELECT status_category FROM issues WHERE id = $1", [issueId])).rows[0].status_category;
-    const reply = { type: "message", channel: "C0TRIAGE", user: "U0MAYA", text: "I think it's the S3 creds", ts: ts(), thread_ts: threadTs };
+    const reply = { type: "message", channel: "C0TRIAGE", user: "U0MAYA", text: "I think it's the *S3 creds*", ts: ts(), thread_ts: threadTs,
+      blocks: [{ type: "rich_text", elements: [{ type: "rich_text_section", elements: [{ type: "text", text: "I think it's the " }, { type: "text", text: "S3 creds", style: { bold: true } }] }] }] };
     await event(reply);
     const note = (await t.owner.query("SELECT * FROM messages WHERE external_id = $1", [`C0TRIAGE:${reply.ts}`])).rows[0];
-    expect(note).toMatchObject({ issue_id: issueId, visibility: "internal", direction: "out", author_type: "member", author_id: alice, delivery_state: null, body_text: "I think it's the S3 creds" });
+    expect(note).toMatchObject({ issue_id: issueId, visibility: "internal", direction: "out", author_type: "member", author_id: alice, delivery_state: null, body_text: "I think it's the *S3 creds*" });
+    expect(note.body_ast).toEqual({ v: 1, blocks: [{ t: "p", c: [{ t: "text", v: "I think it's the " }, { t: "text", v: "S3 creds", m: ["b"] }] }] }); // formatting kept (T-305b-2)
     expect((await t.owner.query("SELECT status_category FROM issues WHERE id = $1", [issueId])).rows[0].status_category).toBe(before);
     const ob = await t.owner.query("SELECT payload FROM outbox WHERE type = 'message.created' AND payload->>'message_id' = $1", [note.id]);
     expect(ob.rows[0].payload).toMatchObject({ visibility: "internal", deliver: false });

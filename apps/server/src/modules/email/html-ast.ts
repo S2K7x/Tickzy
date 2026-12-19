@@ -1,5 +1,5 @@
 import { parse } from "parse5";
-import { AST_LIMITS, parseMessageDoc, safeHref, type Block, type Inline, type Mark, type MessageDoc } from "@tickzy/shared/message-ast";
+import { AST_LIMITS, docText, isPlainDoc, parseMessageDoc, safeHref, type Block, type Inline, type Mark, type MessageDoc } from "@tickzy/shared/message-ast";
 import { MAX_HTML_CHARS } from "./parse.ts";
 
 /**
@@ -190,28 +190,6 @@ function trimInline(list: Inline[]): Inline[] {
   while (kept[0]?.t === "br") kept.shift();
   while (kept.at(-1)?.t === "br") kept.pop();
   return kept.some((n) => n.t !== "br") ? kept : [];
-}
-
-/** Plain text of a doc (whitespace-normalised) — used to check the formatted view says the same as `body_text`. */
-export function docText(doc: MessageDoc): string {
-  const parts: string[] = [];
-  const inl = (list: Inline[]) => { for (const n of list) { if (n.t === "text") parts.push(n.v); else if (n.t === "link") inl(n.c); else if (n.t === "img") parts.push(n.alt); else parts.push(" "); } };
-  const blk = (list: Block[]) => {
-    for (const b of list) {
-      if (b.t === "p" || b.t === "h") inl(b.c);
-      else if (b.t === "list") b.items.forEach(blk);
-      else if (b.t === "quote") blk(b.c);
-      else if (b.t === "pre") parts.push(b.v);
-      parts.push(" ");
-    }
-  };
-  blk(doc.blocks);
-  return parts.join("").replace(/\s+/g, " ").trim();
-}
-
-/** True when the doc is only plain paragraphs — rendering `body_text` is then equivalent, so nothing is stored. */
-export function isPlainDoc(doc: MessageDoc): boolean {
-  return doc.blocks.every((b) => b.t === "p" && b.c.every((n) => n.t === "br" || (n.t === "text" && !n.m)));
 }
 
 /**

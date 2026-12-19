@@ -264,6 +264,47 @@ describe("Slack replies from Tickzy (T-306a, ADR-040)", () => {
   });
 });
 
+describe("Slack formatting (T-305b-2, ADR-035)", () => {
+  const rich = (...elements: unknown[]) => [{ type: "rich_text", block_id: "b", elements: [{ type: "rich_text_section", elements }] },
+    { type: "section", text: { type: "mrkdwn", text: "app block" }, accessory: { type: "image", image_url: "https://tracker.example/p.gif" } }];
+  it("a customer's formatted message keeps its formatting; only trimmed rich text is stored with the event", async () => {
+    const m = msg("U0HANK", "Export is *broken* for <@U0MAYA>, see <https://status.globex.com|status>", { blocks: rich(
+      { type: "text", text: "Export is " }, { type: "text", text: "broken", style: { bold: true } }, { type: "text", text: " for " }, { type: "user", user_id: "U0MAYA" },
+      { type: "text", text: ", see " }, { type: "link", url: "https://status.globex.com", text: "status" }, { type: "link", url: "javascript:alert(1)", text: "" }) });
+    await deliver(m);
+    const row = await message("C0CUST", m.ts);
+    expect(row.body_text).toBe("Export is *broken* for @Maya, see status (https://status.globex.com)");
+    expect(row.body_ast).toEqual({ v: 1, blocks: [{ t: "p", c: [{ t: "text", v: "Export is " }, { t: "text", v: "broken", m: ["b"] }, { t: "text", v: " for @Maya, see " },
+      { t: "link", href: "https://status.globex.com/", c: [{ t: "text", v: "status" }] }, { t: "text", v: "javascript:alert(1)" }] }] });
+    const stored = JSON.stringify((await t.owner.query("SELECT payload FROM inbound_events WHERE channel = 'slack' AND payload->'event'->>'ts' = $1", [m.ts])).rows[0].payload);
+    expect(stored).not.toContain("tracker.example");
+    expect(stored).not.toContain("\"blocks\"");
+    const tl = (await app.inject({ url: `/v1/issues/${row.issue_id}/timeline`, headers: auth(alice, ws) })).json();
+    const item = tl.data.find((i: { kind: string; message?: { id: string } }) => i.kind === "message" && i.message!.id === row.id);
+    expect(item.message.body.ast).toEqual(row.body_ast);
+  });
+
+  it("plain messages store no tree; a teammate's formatted reply and an edit carry formatting; an edit to plain clears it", async () => {
+    const m = msg("U0HANK", "Plain question", { blocks: rich({ type: "text", text: "Plain question" }) });
+    await deliver(m);
+    expect((await message("C0CUST", m.ts)).body_ast).toBeNull();
+    const reply = msg("U0MAYA", "Try `--force`", { thread_ts: m.ts, blocks: rich({ type: "text", text: "Try " }, { type: "text", text: "--force", style: { code: true } }) });
+    await deliver(reply);
+    expect((await message("C0CUST", reply.ts)).body_ast).toEqual({ v: 1, blocks: [{ t: "p", c: [{ t: "text", v: "Try " }, { t: "text", v: "--force", m: ["code"] }] }] });
+    const edit = (text: string, blocks: unknown) => deliver({ type: "message", subtype: "message_changed", hidden: true, channel: "C0CUST", ts: `${m.ts}7`,
+      message: { type: "message", user: "U0HANK", text, ts: m.ts, edited: { user: "U0HANK", ts: "1" }, blocks } });
+    await edit("Plain ~question~ for <@U0MAYA>", rich({ type: "text", text: "Plain " }, { type: "text", text: "question", style: { strike: true } }, { type: "text", text: " for " }, { type: "user", user_id: "U0MAYA" }));
+    let row = await message("C0CUST", m.ts);
+    expect(row.body_text).toBe("Plain ~question~ for @Maya"); // mentions in edits now resolve too
+    expect(row.body_ast.blocks[0].c).toEqual([{ t: "text", v: "Plain " }, { t: "text", v: "question", m: ["s"] }, { t: "text", v: " for @Maya" }]);
+    await edit("Plain ~question~ for <@U0MAYA>", rich({ type: "text", text: "Plain question for " }, { type: "user", user_id: "U0MAYA" }));
+    row = await message("C0CUST", m.ts);
+    expect(row.body_ast).toBeNull(); // same text, formatting removed → the tree goes
+    const edits = await t.owner.query("SELECT count(*)::int AS n FROM issue_events WHERE issue_id = $1 AND type = 'issue.message_edited'", [row.issue_id]);
+    expect(edits.rows[0].n).toBe(2);
+  });
+});
+
 describe("Slack events: edits, deletes, failures, uninstall", () => {
   it("an edit replaces the text and is noted on the timeline; a delete erases the text", async () => {
     const m = msg("U0HANK", "My password is hunter2");
