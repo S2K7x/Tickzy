@@ -11,6 +11,7 @@ import { changeStatus, createIssue, issueKey, recordEvent, type Issue } from "./
 import { authorName } from "../messages/service.ts";
 import { breachingCondition, NEXT_DUE, rematchSla, slaForIssues, type SlaDto } from "../sla/engine.ts";
 import { autoAssignByTeam } from "../teams/service.ts";
+import { listThreads, splitIssue, type SplitInput, type ThreadDto } from "./split.ts";
 
 export interface IssueDto {
   id: string; key: string; number: number; title: string;
@@ -392,6 +393,19 @@ export function createIssuesService(db: Db, opts: IssuesServiceOptions = {}) {
 
     /** Partial update; each kind of change is recorded on the timeline. `version` (optional) guards concurrent edits. */
     update: (ctx: MemberContext, ref: string, input: UpdateInput): Promise<IssueDto> => withWorkspace(db, ctx, (tx) => applyUpdate(tx, ctx, ref, input)),
+
+    /** The Slack threads an issue is made of, and which of them can become their own issue (ADR-054). */
+    threads: (ctx: MemberContext, ref: string): Promise<{ data: ThreadDto[] }> => withWorkspace(db, ctx, async (tx) => ({ data: await listThreads(tx, (await resolveIssueRef(tx, ref)).id) })),
+
+    /** Moves the chosen Slack threads to a new issue (FR-3.6, ADR-054). */
+    async split(ctx: MemberContext, ref: string, input: SplitInput): Promise<{ issue: IssueDto; original: IssueDto }> {
+      return withWorkspace(db, ctx, async (tx) => {
+        const found = await resolveIssueRef(tx, ref);
+        const { issue, original } = await splitIssue(tx, ctx.workspaceId, ctx.actor, found.id, input, await workspacePrefix(tx));
+        const [a, b] = await toDtos(tx, [issue, original]);
+        return { issue: a!, original: b! };
+      });
+    },
 
     /**
      * Same change applied to up to 100 issues (FR-3.10). Each issue runs in its own savepoint, so one refusal (e.g. a

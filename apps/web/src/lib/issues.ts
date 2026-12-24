@@ -49,6 +49,8 @@ export interface MessageMeta {
   images_blocked?: number;
   /** ADR-044: the text came from a Slack workspace that was disconnected, and was erased. */
   erased?: "slack_disconnected";
+  /** The Slack thread the message belongs to (ADR-054). */
+  slack_thread_ts?: string;
 }
 export interface TimelineEvent {
   kind: "event"; id: string; created_at: string;
@@ -235,6 +237,28 @@ export function useCreateIssue(ws: string | null) {
   });
 }
 
+/** A Slack thread grouped on an issue; `stays` says why it cannot become its own issue (null = it can, ADR-054). */
+export interface IssueThread { message_id: string; author: string | null; text: string; created_at: string; messages: number; stays: "first" | "started_elsewhere" | "deleted" | null }
+export function useIssueThreads(ws: string | null, ref: string) {
+  return useQuery({
+    queryKey: [...issuesKey(ws), "threads", ref],
+    queryFn: () => api<{ data: IssueThread[] }>(`/v1/issues/${encodeURIComponent(ref)}/threads`, { workspaceId: ws }),
+    enabled: !!ws,
+  });
+}
+export function useSplitIssue(ws: string | null, ref: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (input: { threads: string[]; title?: string }) => api<{ issue: Issue; original: Issue }>(`/v1/issues/${encodeURIComponent(ref)}/split`, { method: "POST", body: input, workspaceId: ws }),
+    onSettled: () => qc.invalidateQueries({ queryKey: issuesKey(ws) }),
+  });
+}
+/** Whether several Slack threads were grouped on the issue, so there is something to split. */
+export function hasSeveralThreads(items: readonly TimelineItem[]): boolean {
+  const threads = new Set(items.flatMap((i) => (i.kind === "message" && i.message.visibility === "public" && i.message.meta?.slack_thread_ts ? [i.message.meta.slack_thread_ts] : [])));
+  return threads.size > 1;
+}
+
 /** Short relative time for lists ("now", "5m", "3h", "2d", then a date). */
 export function relativeTime(iso: string, now: Date = new Date()): string {
   const s = Math.max(0, (now.getTime() - Date.parse(iso)) / 1000);
@@ -252,6 +276,7 @@ export { SLA_METRIC_LABEL };
 const REASONS: Record<string, string> = {
   team_replied: "the team replied", customer_replied: "the customer replied", reopened_by_customer: "the customer wrote again", manual: "",
   auto_close: "it stayed resolved for 7 days",
+  split: "messages moved to another issue",
 };
 export function describeEvent(e: TimelineEvent["event"], names: { member: (membershipId: string) => string | null }): string {
   const d = e.data as Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -279,6 +304,8 @@ export function describeEvent(e: TimelineEvent["event"], names: { member: (membe
     case "issue.labels_changed": return "Labels changed";
     case "issue.followup_of": return `Follow-up to ${d.key}`;
     case "issue.followup_opened": return `Customer wrote again — follow-up ${d.key} opened`;
+    case "issue.split_from": return `Split from ${d.key}`;
+    case "issue.split_to": return `${d.messages} message${d.messages === 1 ? "" : "s"} moved to a new issue, ${d.key}`;
     case "issue.message_edited": return d.source === "slack" ? "A message was edited in Slack" : "A message was edited";
     case "issue.message_deleted": return d.source === "slack" ? "A message was deleted in Slack (its text was removed here too)" : "A message was deleted";
     case "sla.warning": return `SLA warning: ${SLA_METRIC_LABEL[d.metric as string] ?? "target"} is due soon`;

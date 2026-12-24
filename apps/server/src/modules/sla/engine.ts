@@ -1,8 +1,8 @@
 import { and, asc, eq, inArray, sql, type SQL } from "drizzle-orm";
 import { isOpen, newId, type StatusCategory } from "@tickzy/shared";
 import {
-  addBusinessMs, applySlaEvent, cancelTimer, isFinished, recalendarTimer, startTimer, SLA_METRICS,
-  type BusinessSchedule, type Calendar, type SlaEvent, type SlaIssueState, type SlaMetric, type SlaPolicyTargets, type SlaTimer,
+  addBusinessMs, applySlaEvent, cancelTimer, isFinished, correctResponseTimers, recalendarTimer, startTimer, SLA_METRICS,
+  type BusinessSchedule, type Calendar, type RemainingMessages, type SlaEvent, type SlaIssueState, type SlaMetric, type SlaPolicyTargets, type SlaTimer,
 } from "@tickzy/shared/sla";
 import { schema, type Tx } from "@tickzy/db";
 
@@ -189,6 +189,24 @@ export async function recalendarSla(tx: Tx, workspaceId: string, scheduleId: str
     if (t.state === "breached") await announce(tx, workspaceId, r.issueId, "sla.breached", r.id, r.metric, t.finishedAt);
   }
   return rows.length;
+}
+
+/** Messages left this issue (split, ADR-054): its response timers no longer count the replies that moved away. */
+export async function correctSlaAfterMove(tx: Tx, workspaceId: string, issue: Pick<IssueRow, "id" | "slaPolicyId">, left: RemainingMessages, at: Date): Promise<void> {
+  if (!issue.slaPolicyId) return;
+  const l = await load(tx, issue.id, issue.slaPolicyId);
+  if (!l?.rows.length) return;
+  const before = l.rows.map(toTimer);
+  const calendars = l.rows.map((r) => calendarOf(r.scheduleIds, l.schedules));
+  const after = correctResponseTimers(before, left, at.getTime(), (i) => calendars[i]!);
+  const changed = after.map((t, i) => ({ t, row: l.rows[i]!, calendar: calendars[i]! })).filter(({ t }, i) => JSON.stringify(t) !== JSON.stringify(before[i]));
+  // Finished ones first: only one timer per metric may be open at any moment (sla_targets_one_open).
+  changed.sort((a, b) => Number(isFinished(b.t)) - Number(isFinished(a.t)));
+  for (const { t, row, calendar } of changed) {
+    await tx.update(schema.slaTargets).set({ state: t.state, startedAt: new Date(t.startedAt), consumedMs: t.consumedMs, resumedAt: date(t.resumedAt), dueAt: date(t.dueAt),
+      warnAt: date(warnAtFor(t, calendar, l.policy.warnPercent)), finishedAt: date(t.finishedAt), updatedAt: at }).where(eq(schema.slaTargets.id, row.id));
+    if (t.state === "breached" && row.state !== "breached") await announce(tx, workspaceId, issue.id, "sla.breached", row.id, t.metric, t.finishedAt);
+  }
 }
 
 /** The issue's timers for the API: the latest timer of each metric. */

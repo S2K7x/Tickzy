@@ -5,7 +5,7 @@ import { useCurrentWorkspace, useSession } from "../lib/session.ts";
 import { assignable, useMembers } from "../lib/members.ts";
 import {
   DEFAULT_SORT, describeEvent, PRIORITY_LABEL, relativeTime, SORTS, STATUS_LABEL, useIssue, useIssueList, useIssueStats, usePostMessage, useTimeline, useUpdateIssue, viewCount, VIEWS,
-  CHANNEL_LABEL, isProviderChannel, useDeliverableChannels, type Issue, type MessageMeta, type SortId, type TimelineItem, type ViewId,
+  CHANNEL_LABEL, hasSeveralThreads, isProviderChannel, useDeliverableChannels, type Issue, type MessageMeta, type SortId, type TimelineItem, type ViewId,
 } from "../lib/issues.ts";
 import { Avatar, ChannelBadge, PriorityDot, StatusChip } from "../components/issue-ui.tsx";
 import { SlaPill, SlaTimers } from "../components/sla-ui.tsx";
@@ -20,6 +20,8 @@ import { activeFilterCount, BulkBar, BulkSummary, FILTER_KEYS, FilterChips, Filt
 import { errorMessage } from "../lib/api.ts";
 import { MessageBody, shownImageIds } from "../components/MessageBody.tsx";
 import { AttachmentList } from "../components/AttachmentList.tsx";
+import { SplitIssueDialog } from "../components/SplitIssueDialog.tsx";
+import { can, type Role } from "@tickzy/shared/permissions";
 
 export interface InboxSearch extends QueueFilters { view?: ViewId; sort?: SortId; issue?: string; q?: string; saved?: string }
 
@@ -239,6 +241,8 @@ function IssueView({ ws, issueRef, onBack, composerRef, resolveRef }: {
   const members = useMembers(ws);
   const update = useUpdateIssue(ws, issueRef);
   const session = useSession();
+  const { current } = useCurrentWorkspace(session.data);
+  const [splitting, setSplitting] = useState(false);
   const presence = useIssuePresence(issue.data?.id ?? null, session.data?.user.id);
   const delivery = useDeliverableChannels(ws);
   // Replies on this issue's channel cannot reach the customer yet (no outbound adapter): say so on each one.
@@ -269,6 +273,9 @@ function IssueView({ ws, issueRef, onBack, composerRef, resolveRef }: {
             <span className="shrink-0 whitespace-nowrap font-semibold">{i.key}</span><span>·</span><ChannelBadge channel={i.channel} />
             <span className="ml-auto flex min-w-0 items-center gap-2">
               <PresenceNote viewers={presence.others} />
+              {i.status.category !== "closed" && !!current && can(current.role as Role, "issues:write") && hasSeveralThreads(timeline.data?.data ?? []) && (
+                <button type="button" onClick={() => setSplitting(true)} title="Move Slack threads to a new issue" className={`${btn.secondary} ${btn.sm}`}>Split</button>
+              )}
               {canTransition(i.status.category, "resolved") && (
                 <button type="button" onClick={() => update.mutate({ status: "resolved" })} title="Resolve (e)" className={`${btn.primary} ${btn.sm}`}>Resolve</button>
               )}
@@ -283,6 +290,7 @@ function IssueView({ ws, issueRef, onBack, composerRef, resolveRef }: {
           {timeline.data?.data.map((item) => <TimelineRow key={`${item.kind}-${item.id}`} item={item} memberName={memberName} undeliverable={undeliverable} />)}
           {timeline.data?.truncated && <li className="text-xs text-muted">Older activity is not shown.</li>}
         </ol>
+        {splitting && <SplitIssueDialog ws={ws} issue={i} onClose={() => setSplitting(false)} />}
         <Composer ref={composerRef} ws={ws} issue={i} onTyping={presence.onTyping} />
       </section>
       <aside aria-label="Issue details" className="hidden w-[300px] shrink-0 overflow-y-auto border-l border-line xl:block">

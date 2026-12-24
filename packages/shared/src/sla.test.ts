@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   EMPTY_SLA_STATE, WEEKDAYS, achieveTimer, addBusinessMs, applySlaEvent, businessMsBetween, businessScheduleSchema, cancelTimer,
-  consumedAt, isFinished, isOpenAt, openIntervals, pauseTimer, recalendarTimer, remainingAt, replaySla, resumeTimer, settle,
+  consumedAt, correctResponseTimers, isFinished, isOpenAt, openIntervals, pauseTimer, recalendarTimer, remainingAt, replaySla, resumeTimer, settle,
   breachOutstanding, slaUrgency, startTimer, zonedTimeToInstant, type BusinessSchedule, type Calendar, type SlaEvent, type SlaPolicyTargets, type SlaTimer,
 } from "./sla.ts";
 
@@ -426,6 +426,49 @@ describe("issue reducer", () => {
       expect(next.timers.filter((t) => t.metric === "resolution").length).toBeLessThanOrEqual(1);
       s = next;
     }
+  });
+});
+
+describe("response timers after messages moved to another issue (ADR-054)", () => {
+  const cal: Calendar = []; // 24/7
+  const fix = (timers: SlaTimer[], left: { customerAt?: number[]; teamAt?: number[]; movedTeamAt?: number[] }, now = 100 * M) =>
+    correctResponseTimers(timers, { customerAt: [], teamAt: [], movedTeamAt: [], ...left }, now, () => cal);
+  const met = (metric: "first_response" | "next_response", from: number, end: number, target = 60 * M) => achieveTimer(startTimer(metric, target, from, cal), end, cal);
+
+  it("a first response met only by a moved reply runs again from the start", () => {
+    const [t] = fix([met("first_response", 0, 10 * M)], { customerAt: [0], movedTeamAt: [10 * M] });
+    expect(t).toEqual(startTimer("first_response", 60 * M, 0, cal));
+  });
+  it("the first remaining reply decides: met when in time, missed when late", () => {
+    expect(fix([met("first_response", 0, 10 * M)], { customerAt: [0], teamAt: [30 * M], movedTeamAt: [10 * M] })[0]).toMatchObject({ state: "achieved", finishedAt: 30 * M });
+    expect(fix([met("first_response", 0, 10 * M)], { customerAt: [0], teamAt: [90 * M], movedTeamAt: [10 * M] })[0]).toMatchObject({ state: "breached", finishedAt: 60 * M });
+  });
+  it("timers met by a remaining reply, breaches and other metrics are untouched", () => {
+    const keep = [met("first_response", 0, 10 * M), settle(startTimer("next_response", 5 * M, 20 * M, cal), 60 * M), startTimer("resolution", 99 * M, 0, cal)];
+    expect(fix(keep, { customerAt: [0, 20 * M], teamAt: [10 * M], movedTeamAt: [30 * M] })).toEqual(keep);
+    const answeredHere = [met("next_response", 20 * M, 40 * M)]; // started by a message that moved, answered by one that stayed
+    expect(fix(answeredHere, { customerAt: [0, 25 * M], teamAt: [10 * M, 40 * M], movedTeamAt: [50 * M] })).toEqual(answeredHere);
+  });
+  it("a next response met by a moved reply runs again from the first remaining customer message", () => {
+    const timers = [met("first_response", 0, 10 * M), met("next_response", 20 * M, 40 * M)];
+    expect(fix(timers, { customerAt: [0, 25 * M], teamAt: [10 * M], movedTeamAt: [40 * M] })[1]).toEqual(startTimer("next_response", 60 * M, 25 * M, cal));
+    expect(fix(timers, { customerAt: [0], teamAt: [10 * M], movedTeamAt: [40 * M] })[1]).toEqual(timers[1]); // nobody left waiting: recorded as it was
+  });
+  it("an open next response is canceled when nobody here waits, or when first response covers the wait again", () => {
+    const open = startTimer("next_response", 200 * M, 20 * M, cal);
+    expect(fix([open], { customerAt: [0], teamAt: [10 * M] })[0]).toMatchObject({ state: "canceled", finishedAt: 100 * M });
+    expect(fix([open], { customerAt: [0, 20 * M], teamAt: [10 * M] })[0]).toBe(open);
+    const noReplyLeft = fix([met("first_response", 0, 10 * M), open], { customerAt: [0, 20 * M], movedTeamAt: [10 * M] });
+    expect(noReplyLeft.map((t) => t.state)).toEqual(["running", "canceled"]);
+    // Both met by moved replies: only the first response runs again.
+    const bothMoved = fix([met("first_response", 0, 10 * M), met("next_response", 20 * M, 40 * M)], { customerAt: [0, 20 * M], movedTeamAt: [10 * M, 40 * M] });
+    expect(bothMoved.map((t) => t.state)).toEqual(["running", "achieved"]);
+  });
+  it("never leaves two open timers of one metric", () => {
+    const history = [met("first_response", 0, 5 * M), met("next_response", 10 * M, 20 * M), met("next_response", 30 * M, 40 * M), startTimer("next_response", 60 * M, 50 * M, cal)];
+    const out = fix(history, { customerAt: [0, 10 * M, 30 * M, 50 * M], teamAt: [5 * M], movedTeamAt: [20 * M, 40 * M] });
+    expect(out.map((t) => t.state)).toEqual(["achieved", "running", "canceled", "canceled"]);
+    expect(out[1]!.startedAt).toBe(10 * M);
   });
 });
 

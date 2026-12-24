@@ -202,14 +202,17 @@ async function prepareBody(e: SlackMessage, lookupName: (id: string) => Promise<
   if (!body) return null;
   return {
     body, bodyAst: rendered.bodyAst,
-    meta: (author: SlackUser) => ({ slack_user_name: author.name }),
+    // The Slack thread it belongs to (its own ts when it starts one): splitting an issue moves whole threads (ADR-054).
+    meta: (author: SlackUser) => ({ slack_user_name: author.name, ...(e.ts ? { slack_thread_ts: e.thread_ts && TS_RE.test(e.thread_ts) ? e.thread_ts : e.ts } : {}) }),
   };
 }
 
 /** The conversation of the Slack message a reply answers (by that message's id), if it was ingested. */
 async function parentConversation(tx: Tx, channel: string, parentTs: string): Promise<string | null> {
   const [m] = await tx.select({ conversationId: schema.messages.conversationId }).from(schema.messages)
-    .where(and(eq(schema.messages.source, "slack"), eq(schema.messages.externalId, `${channel}:${parentTs}`)));
+    .where(and(eq(schema.messages.source, "slack"), eq(schema.messages.externalId, `${channel}:${parentTs}`)))
+    // Waits for a split that is moving this thread (ADR-054), then reads where it went; blocks one until we commit.
+    .for("share");
   return m?.conversationId ?? null;
 }
 

@@ -146,7 +146,7 @@ describe("Slack files: intake", () => {
       ["a.csv", "importing", null], ["huge.iso", "not_stored", "Larger than 25 MB."], ["no-id", "not_stored", "Slack did not identify the file."], ["file", "not_stored", "Deleted in Slack."]]);
     expect(await q("SELECT 1 FROM outbox WHERE type = 'attachment.import_requested' AND payload->>'message_id' = $1", [files[0].message_id])).toHaveLength(1);
     const { ts } = await shared({ text: "" });
-    expect((await q("SELECT body_text, meta FROM messages WHERE external_id = $1", [`C0CUST:${ts}`]))[0]).toEqual({ body_text: "Shared a file", meta: { slack_user_name: "Hank" } });
+    expect((await q("SELECT body_text, meta FROM messages WHERE external_id = $1", [`C0CUST:${ts}`]))[0]).toEqual({ body_text: "Shared a file", meta: { slack_user_name: "Hank", slack_thread_ts: ts } });
   });
 
   it("a teammate's reply keeps its files; a reaction ingests a message that had a file", async () => {

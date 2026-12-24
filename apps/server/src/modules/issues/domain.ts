@@ -44,6 +44,8 @@ export interface CreateIssueInput {
   category?: StatusCategory | undefined;   // default: triage
   accountId?: string | null | undefined;
   requesterContactId?: string | null | undefined;
+  /** When the customer asked, if that was before now (split, ADR-054): age and SLA timers count from then. */
+  createdAt?: Date | undefined;
 }
 
 export async function createIssue(tx: Tx, workspaceId: string, actor: EventActor, input: CreateIssueInput): Promise<Issue> {
@@ -62,6 +64,7 @@ export async function createIssue(tx: Tx, workspaceId: string, actor: EventActor
     channelKind: input.channelKind,
     accountId: input.accountId ?? null,
     requesterContactId: input.requesterContactId ?? null,
+    ...(input.createdAt ? { createdAt: input.createdAt } : {}),
   }).returning();
   await recordEvent(tx, workspaceId, issue!.id, "issue.created", actor, { number, category, channel: input.channelKind });
   await tx.insert(schema.outbox).values({ workspaceId, type: "issue.created", payload: { issue_id: issue!.id, number } });
@@ -70,8 +73,8 @@ export async function createIssue(tx: Tx, workspaceId: string, actor: EventActor
   return withSla!;
 }
 
-/** Built-in automations that change an issue's status (ADR-050); recorded as the event's reason and `automation`. */
-export type StatusAutomation = "auto_close";
+/** Built-in rules that change an issue's status (auto-close ADR-050, split ADR-054); recorded as the event's reason and `automation`. */
+export type StatusAutomation = "auto_close" | "split";
 
 /**
  * Status change by a person, a token or a built-in automation. `statusId` may name a custom status; its category

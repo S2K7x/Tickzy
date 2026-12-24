@@ -366,6 +366,43 @@ export function replaySla(events: readonly SlaEvent[], policy: SlaPolicyTargets)
   return events.reduce<SlaIssueState>((state, e) => applySlaEvent(state, e, policy), EMPTY_SLA_STATE);
 }
 
+/** What is left on an issue after messages moved to another one (T-305b-2c, ADR-054); times in ascending order. */
+export interface RemainingMessages { customerAt: readonly number[]; teamAt: readonly number[]; movedTeamAt: readonly number[] }
+
+/**
+ * Response timers after some messages left the issue. A public reply that moved away did not answer this customer:
+ *  - a first/next response timer met by a moved reply is counted again from its start (next response: from the first
+ *    remaining customer message since then) and is met — or missed — by the first remaining reply after it, else runs;
+ *  - an open next response nobody here is waiting for is canceled, and so is every open one when no reply remains
+ *    (first response covers that wait) or when an earlier one was reopened (at most one open timer per metric).
+ * Everything else — breaches included — stays as recorded. Pure; returns the same number of timers in the same order.
+ */
+export function correctResponseTimers(timers: readonly SlaTimer[], left: RemainingMessages, now: number, calendarFor: (index: number) => Calendar): SlaTimer[] {
+  let reopened = false; // an earlier next_response runs again
+  return timers.map((t, i) => {
+    if (t.metric !== "first_response" && t.metric !== "next_response") return t;
+    const calendar = calendarFor(i);
+    if (t.state === "achieved" && t.finishedAt !== null && left.movedTeamAt.includes(t.finishedAt)) {
+      const from = t.metric === "first_response" ? t.startedAt : left.customerAt.find((c) => c >= t.startedAt);
+      if (from === undefined || (t.metric === "next_response" && !left.teamAt.some((r) => r < from))) return t;
+      const again = startTimer(t.metric, t.targetMs, from, calendar);
+      const reply = left.teamAt.find((r) => r >= from);
+      if (reply !== undefined) return achieveTimer(again, reply, calendar);
+      if (t.metric === "next_response") {
+        if (reopened) return { ...t, state: "canceled" }; // the reopened one already covers this wait
+        reopened = true;
+      }
+      return again;
+    }
+    if (t.metric === "next_response" && !isFinished(t)) {
+      const lastReply = left.teamAt.at(-1);
+      const waiting = lastReply !== undefined && left.customerAt.some((c) => c >= lastReply);
+      if (!waiting || reopened) return cancelTimer(t, now, calendar);
+    }
+    return t;
+  });
+}
+
 /**
  * Whether a breached target still needs the team (T-402b, the Breaching view): a breach is history once what it
  * measured happened or no longer applies — first response once the team has replied, next response while the issue is

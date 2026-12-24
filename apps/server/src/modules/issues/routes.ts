@@ -133,6 +133,25 @@ export function issueRoutes(db: Db, opts: IssuesServiceOptions = {}) {
       },
     }, async (req) => service.bulkUpdate(await requireMember(db, req, "issues:write"), req.body.issues, req.body.changes));
 
+    r.get("/v1/issues/:ref/threads", {
+      schema: {
+        tags: ["issues"], summary: "The Slack threads grouped on an issue, oldest first. `stays`: why a thread cannot be split off (null = it can)", headers: WorkspaceHeader, params: Ref,
+        response: { 200: z.object({ data: z.array(z.object({
+          message_id: z.string(), author: z.string().nullable(), text: z.string(), created_at: z.string(), messages: z.number().int(),
+          stays: z.enum(["first", "started_elsewhere", "deleted"]).nullable(),
+        })) }) },
+      },
+    }, async (req) => service.threads(await requireMember(db, req, "issues:read"), req.params.ref));
+
+    r.post("/v1/issues/:ref/split", {
+      schema: {
+        tags: ["issues"], headers: WorkspaceHeader, params: Ref,
+        summary: "Move whole Slack threads to a new issue. `threads`: `message_id`s from GET …/threads with `stays: null`; `title` defaults to the first moved message",
+        body: z.object({ threads: z.array(Id64).min(1).max(50), title: z.string().trim().min(1).max(300).optional() }).strict(),
+        response: { 201: z.object({ issue: IssueSchema, original: IssueSchema }) },
+      },
+    }, async (req, reply) => reply.code(201).send(await service.split(await requireMember(db, req, "issues:write"), req.params.ref, req.body)));
+
     r.get("/v1/issues/:ref/timeline", {
       schema: {
         tags: ["issues"], summary: "Messages and events in chronological order", headers: WorkspaceHeader, params: Ref,
