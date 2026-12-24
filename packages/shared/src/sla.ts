@@ -403,6 +403,50 @@ export function correctResponseTimers(timers: readonly SlaTimer[], left: Remaini
   });
 }
 
+/** One issue of a merge, as it was before it: its timers (oldest first) with the calendar each counts in. */
+export interface MergeSide { timers: readonly SlaTimer[]; calendarFor: (index: number) => Calendar; status: StatusCategory; firstResponseAt: Date | null }
+/** What the kept issue's policy says after the merge: which metrics it tracks, and whether resolution is paused in its new status. */
+export interface MergePolicy { tracks: (metric: SlaMetric) => boolean; resolutionPaused: boolean }
+
+/** When a timer would be due if it ran from `now` (never: Infinity). */
+const dueFrom = (t: SlaTimer, now: number, calendar: Calendar): number =>
+  (t.state === "running" ? t.dueAt : addBusinessMs(calendar, now, t.targetMs - t.consumedMs)) ?? Infinity;
+
+/**
+ * SLA timers when an issue is merged into another (ADR-055): merging never drops what is owed. The merged issue's open
+ * response and resolution timers — or their outstanding breaches — move to the kept issue with their clock. Where both
+ * have an open one, the earlier deadline stays and the other is canceled; an outstanding breach on the kept issue covers
+ * it already. A moved response timer counts as first or next response according to the kept issue. Everything else that
+ * is unfinished on the merged issue is canceled. Pure: same number of timers in the same order; `moved` holds the
+ * indexes of `merged` that now belong to the kept issue.
+ */
+export function mergeTimers(kept: MergeSide, merged: MergeSide, policy: MergePolicy, now: number): { kept: SlaTimer[]; merged: SlaTimer[]; moved: number[] } {
+  const keptOut = [...kept.timers];
+  const mergedOut = [...merged.timers];
+  const moved: number[] = [];
+  const latest = (side: MergeSide, metric: SlaMetric): number => side.timers.findLastIndex((t) => t.metric === metric);
+  const overdue = (side: MergeSide, i: number): boolean => side.timers[i]?.state === "breached" && breachOutstanding(side.timers[i].metric, side);
+  const response = (side: MergeSide): SlaMetric => (side.firstResponseAt === null ? "first_response" : "next_response");
+
+  for (const [from, to] of [[response(merged), response(kept)], ["resolution", "resolution"]] as const) {
+    const i = latest(merged, from);
+    const timer = merged.timers[i];
+    if (!timer || (isFinished(timer) && !overdue(merged, i)) || !policy.tracks(to) || overdue(kept, latest(kept, to))) continue;
+    if (!isFinished(timer)) {
+      const own = active(keptOut, to);
+      if (own >= 0) {
+        if (dueFrom(keptOut[own]!, now, kept.calendarFor(own)) <= dueFrom(timer, now, merged.calendarFor(i))) continue;
+        keptOut[own] = cancelTimer(keptOut[own]!, now, kept.calendarFor(own));
+      }
+    }
+    const pause = to === "resolution" && policy.resolutionPaused;
+    mergedOut[i] = { ...(pause ? pauseTimer : resumeTimer)(timer, now, merged.calendarFor(i)), metric: to };
+    moved.push(i);
+  }
+  mergedOut.forEach((t, i) => { if (!moved.includes(i) && !isFinished(t)) mergedOut[i] = cancelTimer(t, now, merged.calendarFor(i)); });
+  return { kept: keptOut, merged: mergedOut, moved };
+}
+
 /**
  * Whether a breached target still needs the team (T-402b, the Breaching view): a breach is history once what it
  * measured happened or no longer applies — first response once the team has replied, next response while the issue is

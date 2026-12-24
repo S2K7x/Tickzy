@@ -28,6 +28,8 @@ export const IssueSchema = z.object({
   })),
   first_response_at: z.string().nullable(), resolved_at: z.string().nullable(),
   created_at: z.string(), updated_at: z.string(), version: z.number(),
+  /** The issue this one was merged into (ADR-055). */
+  merged_into: z.object({ id: z.string(), key: z.string() }).nullable(),
 });
 const Writable = {
   title: z.string().trim().min(1).max(300),
@@ -42,7 +44,7 @@ const Writable = {
 };
 const TimelineItem = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("message"), id: z.string(), created_at: z.string(), message: z.object({
-    id: z.string(), visibility: z.enum(["public", "internal"]), direction: z.enum(["in", "out"]), author: z.object({ type: z.string(), id: z.string().nullable(), name: z.string().nullable() }),
+    id: z.string(), conversation_id: z.string(), visibility: z.enum(["public", "internal"]), direction: z.enum(["in", "out"]), author: z.object({ type: z.string(), id: z.string().nullable(), name: z.string().nullable() }),
     body: z.object({ text: z.string(), ast: z.unknown() }), source: z.string(), delivery_state: z.string().nullable(), edited_at: z.string().nullable(),
     /** Channel facts (email: subject, sender_verified, automated_reason, spam, thread_unverified, attachments). */
     meta: z.record(z.string(), z.unknown()),
@@ -151,6 +153,15 @@ export function issueRoutes(db: Db, opts: IssuesServiceOptions = {}) {
         response: { 201: z.object({ issue: IssueSchema, original: IssueSchema }) },
       },
     }, async (req, reply) => reply.code(201).send(await service.split(await requireMember(db, req, "issues:write"), req.params.ref, req.body)));
+
+    r.post("/v1/issues/:ref/merge", {
+      schema: {
+        tags: ["issues"], headers: WorkspaceHeader, params: Ref,
+        summary: "Merge another issue (`issue`: id, key or number) into this one: its conversations continue here and it is closed. Cannot be undone. 409 for issues of two accounts, or in a status that cannot be merged",
+        body: z.object({ issue: Id64 }).strict(),
+        response: { 200: z.object({ issue: IssueSchema, merged: IssueSchema }) },
+      },
+    }, async (req) => service.merge(await requireMember(db, req, "issues:write"), req.params.ref, req.body.issue));
 
     r.get("/v1/issues/:ref/timeline", {
       schema: {

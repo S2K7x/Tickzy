@@ -189,6 +189,10 @@ describe("Slack data erasure (T-310a, ADR-044)", () => {
     const fresh = (await status()).connection.id;
     expect(fresh).not.toBe(connection);
     await deliver(msg("U0HANK", "Hello again after reinstall"));
+    // Merged into an issue that is not from Slack: its Slack title goes too, the other issue keeps its own (ADR-055).
+    const [slackIssue] = await q("SELECT issue_id AS id FROM messages WHERE body_text = 'Hello again after reinstall'");
+    const own = (await app.inject({ method: "POST", url: "/v1/issues", headers: auth(alice, ws), payload: { title: "Our own title" } })).json().id;
+    expect((await app.inject({ method: "POST", url: `/v1/issues/${own}/merge`, headers: auth(alice, ws), payload: { issue: slackIssue.id } })).statusCode).toBe(200);
     const eraseActive = await app.inject({ method: "POST", url: "/v1/channels/slack/erase", headers: auth(alice, ws), payload: { connection_id: fresh } });
     expect(eraseActive.statusCode).toBe(404); // a connected Slack is never erased
     await deliver({ type: "app_uninstalled" });
@@ -203,6 +207,8 @@ describe("Slack data erasure (T-310a, ADR-044)", () => {
     expect(done.statusCode).toBe(200);
     expect(done.json()).toMatchObject({ messages: 1, channels: 1 });
     expect(await q("SELECT 1 FROM messages WHERE body_text LIKE 'Hello again%'")).toEqual([]);
+    expect((await q("SELECT title FROM issues WHERE id = $1", [slackIssue.id]))[0].title).toBe(ERASED_TITLE);
+    expect((await q("SELECT title FROM issues WHERE id = $1", [own]))[0].title).toBe("Our own title");
     const [a] = await q("SELECT actor_type, actor_id FROM audit_log WHERE action = 'slack.data_erased' AND target_id = $1", [fresh]);
     expect(a).toEqual({ actor_type: "user", actor_id: alice });
   });

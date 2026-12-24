@@ -110,6 +110,7 @@ export function createSlaPreview(db: Db) {
       accountId: schema.issues.accountId, statusCategory: schema.issues.statusCategory, createdAt: schema.issues.createdAt,
       accountName: schema.accounts.name, tier: schema.accounts.tier,
     }).from(schema.issues).leftJoin(schema.accounts, eq(schema.accounts.id, schema.issues.accountId))
+      .where(isNull(schema.issues.mergedIntoIssueId)) // a merged issue's conversation is on another one (ADR-055)
       .orderBy(desc(schema.issues.createdAt), desc(schema.issues.id)).limit(PREVIEW_ISSUES);
     const [w] = await tx.select({ p: schema.workspaces.issuePrefix }).from(schema.workspaces).limit(1);
 

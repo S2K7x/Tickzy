@@ -67,6 +67,8 @@ beforeAll(async () => {
   for (const n of ["D1", "D2", "D3"]) await issue(n, "2026-03-05T10:00:00Z", { account: "Delta", area: "API" });
   for (const n of ["D4", "D5"]) await issue(n, "2026-02-23T10:00:00Z", { account: "Delta", area: "API", category: "closed" }); // 3 < 2 × 2: no spike
   await issue("D6", "2026-03-05T11:00:00Z", { account: "Delta", area: "API", category: "ignored" }); // would make 4 = 2 × 2 if ignored issues counted
+  await issue("D7", "2026-03-05T12:00:00Z", { account: "Delta", area: "API", category: "closed" }); // merged into D1: not a fourth issue
+  await t.owner.query("UPDATE issues SET merged_into_issue_id = $2 WHERE id = $1", [ids.D7, ids.D1]);
   await issue("S0", "2026-02-26T10:00:00Z", { area: "Sync" }); // previous period, still open: not one of the range's open issues
   await issue("E1", "2026-03-02T10:00:00Z", { account: "Epsilon", category: "ignored", priority: "urgent", area: "Spam" }); // ignored: never counts
   await issue("Z1", "2026-03-02T10:00:00Z", { account: "Zeta", priority: "urgent" }); // account deleted below

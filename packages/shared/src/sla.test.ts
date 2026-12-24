@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   EMPTY_SLA_STATE, WEEKDAYS, achieveTimer, addBusinessMs, applySlaEvent, businessMsBetween, businessScheduleSchema, cancelTimer,
-  consumedAt, correctResponseTimers, isFinished, isOpenAt, openIntervals, pauseTimer, recalendarTimer, remainingAt, replaySla, resumeTimer, settle,
+  consumedAt, correctResponseTimers, isFinished, mergeTimers, isOpenAt, openIntervals, pauseTimer, recalendarTimer, remainingAt, replaySla, resumeTimer, settle,
   breachOutstanding, slaUrgency, startTimer, zonedTimeToInstant, type BusinessSchedule, type Calendar, type SlaEvent, type SlaPolicyTargets, type SlaTimer,
 } from "./sla.ts";
 
@@ -469,6 +469,80 @@ describe("response timers after messages moved to another issue (ADR-054)", () =
     const out = fix(history, { customerAt: [0, 10 * M, 30 * M, 50 * M], teamAt: [5 * M], movedTeamAt: [20 * M, 40 * M] });
     expect(out.map((t) => t.state)).toEqual(["achieved", "running", "canceled", "canceled"]);
     expect(out[1]!.startedAt).toBe(10 * M);
+  });
+});
+
+describe("timers after a merge (T-305b-2c-2, ADR-055)", () => {
+  const cal: Calendar = []; // 24/7
+  const now = 100 * M;
+  type Side = Parameters<typeof mergeTimers>[0];
+  const side = (timers: SlaTimer[], over: Partial<Side> = {}): Side => ({ timers, calendarFor: () => cal, status: "waiting_on_us", firstResponseAt: null, ...over });
+  const all = { tracks: () => true, resolutionPaused: false };
+  const first = (from: number, target = 200 * M) => startTimer("first_response", target, from, cal);
+  const next = (from: number, target = 200 * M) => startTimer("next_response", target, from, cal);
+  const resolution = (from: number, target = 500 * M) => startTimer("resolution", target, from, cal);
+  const replied = { firstResponseAt: new Date(5 * M) };
+
+  it("the earlier open clock stays, on a tie the kept issue's own", () => {
+    const early = mergeTimers(side([first(20 * M)]), side([first(10 * M)]), all, now);
+    expect(early.moved).toEqual([0]);
+    expect(early.merged[0]).toEqual(first(10 * M));
+    expect(early.kept[0]).toMatchObject({ state: "canceled", finishedAt: now });
+    for (const from of [20, 30]) {
+      const late = mergeTimers(side([first(20 * M)]), side([first(from * M)]), all, now);
+      expect(late).toMatchObject({ moved: [], kept: [first(20 * M)], merged: [{ state: "canceled", finishedAt: now }] });
+    }
+  });
+  it("a moved response clock counts by whether the kept issue was answered", () => {
+    expect(mergeTimers(side([], replied), side([first(0)]), all, now).merged[0]).toEqual({ ...first(0), metric: "next_response" });
+    expect(mergeTimers(side([], {}), side([next(0)], replied), all, now).merged[0]).toEqual({ ...next(0), metric: "first_response" });
+  });
+  it("only outstanding breaches move, next to the kept issue's own clock", () => {
+    const missed = settle(first(0, 50 * M), now);
+    const r = mergeTimers(side([first(20 * M)]), side([missed]), all, now);
+    expect(r).toMatchObject({ moved: [0], merged: [missed], kept: [{ state: "running" }] });
+    // Answered late, or no longer open: history of the merged issue.
+    expect(mergeTimers(side([]), side([missed], replied), all, now).moved).toEqual([]);
+    expect(mergeTimers(side([]), side([missed], { status: "resolved" }), all, now).moved).toEqual([]);
+    const lateResolution = settle(resolution(0, 50 * M), now);
+    expect(mergeTimers(side([resolution(0)]), side([lateResolution]), all, now).moved).toEqual([0]);
+  });
+  it("an outstanding breach on the kept issue covers it: nothing moves", () => {
+    const missed = settle(first(0, 50 * M), now);
+    expect(mergeTimers(side([missed]), side([first(0)]), all, now)).toMatchObject({ moved: [], kept: [missed], merged: [{ state: "canceled" }] });
+    // ... but not a breach that was answered since.
+    const answered = settle(next(0, 50 * M), now);
+    expect(mergeTimers(side([answered], { ...replied, status: "waiting_on_customer" }), side([first(0)]), all, now).moved).toEqual([0]);
+  });
+  it("resolution clocks compare by the time left and follow the kept issue's status", () => {
+    const paused = pauseTimer(resolution(0, 100 * M), 60 * M, cal); // 40 minutes left
+    const running = resolution(50 * M, 100 * M); // due in 50 minutes
+    const r = mergeTimers(side([running]), side([paused]), all, now);
+    expect(r.moved).toEqual([0]);
+    expect(r.merged[0]).toMatchObject({ state: "running", consumedMs: 60 * M, resumedAt: now, dueAt: now + 40 * M });
+    const p = mergeTimers(side([pauseTimer(resolution(0), 10 * M, cal)]), side([running]), { ...all, resolutionPaused: true }, now);
+    expect(p.merged[0]).toMatchObject({ state: "paused", consumedMs: 50 * M, dueAt: null });
+    expect(mergeTimers(side([running]), side([pauseTimer(resolution(0, 200 * M), 60 * M, cal)]), all, now).moved).toEqual([]); // 140 left
+  });
+  it("targets the kept issue's policy does not track, and follow-ups, end with the merged issue", () => {
+    const timers = [first(0), startTimer("follow_up", 200 * M, 0, cal), resolution(0)];
+    const r = mergeTimers(side([]), side(timers), { tracks: (m) => m === "resolution", resolutionPaused: false }, now);
+    expect(r.moved).toEqual([2]);
+    expect(r.merged.map((t) => t.state)).toEqual(["canceled", "canceled", "running"]);
+  });
+  it("each timer counts in its own calendar", () => {
+    const at9 = at("2027-01-04T09:00:00Z"); // Monday
+    const office: Calendar = [london];
+    const slow = startTimer("first_response", 4 * H, at("2027-01-01T16:00:00Z"), office); // Friday 16:00 → Monday 12:00
+    const quick = startTimer("first_response", 2 * H, at9, cal); // 11:00
+    const r = mergeTimers(side([slow], { calendarFor: () => office }), side([quick]), all, at9);
+    expect(r.moved).toEqual([0]);
+    expect(r.kept[0]).toMatchObject({ state: "canceled", consumedMs: 1 * H });
+    // A paused clock with 2 office hours left on Friday 16:00 is due Monday 10:00, after one due Sunday.
+    const friday = at("2027-01-01T16:00:00Z");
+    const held = pauseTimer(startTimer("resolution", 3 * H, friday - H, office), friday, office);
+    const sunday = startTimer("resolution", 48 * H, friday, cal);
+    expect(mergeTimers(side([sunday]), side([held], { calendarFor: () => office }), all, friday).moved).toEqual([]);
   });
 });
 

@@ -5,7 +5,7 @@ import { schema, type Tx } from "@tickzy/db";
 import type { MessageDoc } from "@tickzy/shared/message-ast";
 import type { InboundChannel, StoredInboundEvent } from "../ingest/channel.ts";
 import { recordInboundMessage } from "../messages/inbound.ts";
-import { applyMessageToIssue, recordEvent } from "../issues/domain.ts";
+import { applyMessageToIssue, lockCurrentIssue, recordEvent } from "../issues/domain.ts";
 import { addEmailIdentity, linkIdentityToEmailContact, normalizeIdentityKey } from "../customers/resolution.ts";
 import { SlackApiError, type SlackApi, type SlackUser } from "../../lib/slack-api.ts";
 import { connectionContext, type Vault } from "../../lib/vault.ts";
@@ -271,6 +271,7 @@ async function recordTeamReply(tx: Tx, workspaceId: string, m: { endpointId: str
   const [latest] = await tx.select({ issueId: schema.messages.issueId }).from(schema.messages)
     .where(and(eq(schema.messages.conversationId, conversation.id), isNotNull(schema.messages.issueId))).orderBy(desc(schema.messages.createdAt)).limit(1);
   if (!latest?.issueId) return "ignored" as const;
+  const { id: issueId } = await lockCurrentIssue(tx, latest.issueId);
   const [member] = m.author.email
     ? await tx.select({ id: schema.users.id }).from(schema.users).innerJoin(schema.memberships, eq(schema.memberships.userId, schema.users.id))
       .where(and(sql`lower(${schema.users.email}) = ${m.author.email}`, eq(schema.memberships.status, "active"))).limit(1)
@@ -278,14 +279,14 @@ async function recordTeamReply(tx: Tx, workspaceId: string, m: { endpointId: str
   const id = newId("message");
   const now = new Date();
   await tx.insert(schema.messages).values({
-    id, workspaceId, conversationId: conversation.id, issueId: latest.issueId, direction: "out", visibility: "public",
+    id, workspaceId, conversationId: conversation.id, issueId, direction: "out", visibility: "public",
     authorType: member ? "member" : "system", authorId: member?.id ?? null, bodyText: m.body, bodyAst: m.bodyAst, source: "slack", externalId: m.externalId,
     deliveryState: "sent", createdAt: now, meta: { ...m.meta, sent_from_slack: true },
   });
   await recordSlackFiles(tx, workspaceId, { connectionId: m.connectionId, messageId: id, files: m.files, storage: m.storage });
   await tx.update(schema.conversations).set({ lastMessageAt: now }).where(eq(schema.conversations.id, conversation.id));
-  await applyMessageToIssue(tx, workspaceId, latest.issueId, "team_public", id, now);
-  await tx.insert(schema.outbox).values({ workspaceId, type: "message.created", payload: { message_id: id, issue_id: latest.issueId, visibility: "public", deliver: false, notify: false } });
+  await applyMessageToIssue(tx, workspaceId, issueId, "team_public", id, now);
+  await tx.insert(schema.outbox).values({ workspaceId, type: "message.created", payload: { message_id: id, issue_id: issueId, visibility: "public", deliver: false, notify: false } });
   return "processed" as const;
 }
 
@@ -322,9 +323,11 @@ async function recordTriageNote(tx: Tx, workspaceId: string, m: { endpointId: st
   if (!thread) return "ignored" as const;
   const [dup] = await tx.select({ id: schema.messages.id }).from(schema.messages).where(and(eq(schema.messages.source, "slack"), eq(schema.messages.externalId, m.externalId)));
   if (dup) return "ignored" as const;
+  // The issue may have been merged since the thread was posted: its notes belong where the conversation continues (ADR-055).
+  const { id: issueId } = await lockCurrentIssue(tx, thread.issueId);
   // The note joins the issue's latest conversation, like a note written in Tickzy.
   const [latest] = await tx.select({ conversationId: schema.messages.conversationId }).from(schema.messages)
-    .where(eq(schema.messages.issueId, thread.issueId)).orderBy(desc(schema.messages.createdAt)).limit(1);
+    .where(eq(schema.messages.issueId, issueId)).orderBy(desc(schema.messages.createdAt)).limit(1);
   if (!latest) return "ignored" as const;
   const [member] = m.author.email
     ? await tx.select({ id: schema.users.id }).from(schema.users).innerJoin(schema.memberships, eq(schema.memberships.userId, schema.users.id))
@@ -333,12 +336,12 @@ async function recordTriageNote(tx: Tx, workspaceId: string, m: { endpointId: st
   const id = newId("message");
   const now = new Date();
   await tx.insert(schema.messages).values({
-    id, workspaceId, conversationId: latest.conversationId, issueId: thread.issueId, direction: "out", visibility: "internal",
+    id, workspaceId, conversationId: latest.conversationId, issueId, direction: "out", visibility: "internal",
     authorType: member ? "member" : "system", authorId: member?.id ?? null, bodyText: m.body, bodyAst: m.bodyAst, source: "slack", externalId: m.externalId,
     deliveryState: null, createdAt: now, meta: { ...m.meta, from_slack_triage: true },
   });
   await recordSlackFiles(tx, workspaceId, { connectionId: m.connectionId, messageId: id, files: m.files, storage: m.storage });
-  await applyMessageToIssue(tx, workspaceId, thread.issueId, "team_internal", id, now);
-  await tx.insert(schema.outbox).values({ workspaceId, type: "message.created", payload: { message_id: id, issue_id: thread.issueId, visibility: "internal", deliver: false, notify: false } });
+  await applyMessageToIssue(tx, workspaceId, issueId, "team_internal", id, now);
+  await tx.insert(schema.outbox).values({ workspaceId, type: "message.created", payload: { message_id: id, issue_id: issueId, visibility: "internal", deliver: false, notify: false } });
   return "processed" as const;
 }

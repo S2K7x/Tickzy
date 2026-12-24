@@ -23,15 +23,15 @@ export async function recomputeDay(tx: Tx, workspaceId: string, day: string): Pr
     WITH b AS (SELECT (${day}::date)::timestamp AT TIME ZONE 'UTC' AS lo, (${day}::date + 1)::timestamp AT TIME ZONE 'UTC' AS hi),
     c AS (
       SELECT i.channel_kind AS channel, count(*)::int AS n FROM issues i, b
-      WHERE i.workspace_id = ${workspaceId} AND i.created_at >= b.lo AND i.created_at < b.hi AND i.status_category <> 'ignored'
+      WHERE i.workspace_id = ${workspaceId} AND i.created_at >= b.lo AND i.created_at < b.hi AND i.status_category <> 'ignored' AND i.merged_into_issue_id IS NULL
       GROUP BY 1),
     f AS (
       SELECT i.channel_kind AS channel, count(*)::int AS n, array_agg(${secs(sql`i.first_response_at`, sql`i.created_at`)} ORDER BY i.id) AS s FROM issues i, b
-      WHERE i.workspace_id = ${workspaceId} AND i.first_response_at >= b.lo AND i.first_response_at < b.hi AND i.status_category <> 'ignored'
+      WHERE i.workspace_id = ${workspaceId} AND i.first_response_at >= b.lo AND i.first_response_at < b.hi AND i.status_category <> 'ignored' AND i.merged_into_issue_id IS NULL
       GROUP BY 1),
     r AS (
       SELECT i.channel_kind AS channel, count(*)::int AS n, array_agg(${secs(sql`coalesce(i.resolved_at, i.closed_at)`, sql`i.created_at`)} ORDER BY i.id) AS s FROM issues i, b
-      WHERE i.workspace_id = ${workspaceId} AND i.status_category IN ('resolved', 'closed')
+      WHERE i.workspace_id = ${workspaceId} AND i.status_category IN ('resolved', 'closed') AND i.merged_into_issue_id IS NULL
         AND coalesce(i.resolved_at, i.closed_at) >= b.lo AND coalesce(i.resolved_at, i.closed_at) < b.hi
       GROUP BY 1),
     s AS (

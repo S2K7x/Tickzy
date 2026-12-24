@@ -123,8 +123,10 @@ export async function splitIssue(tx: Tx, workspaceId: string, actor: EventActor,
   const turns = left.filter(isTurn);
   const customer = turns.filter((m) => m.direction === "in");
   const team = turns.filter((m) => m.direction === "out");
+  // Replies that came with a merged issue before this one was answered are not its first response (ADR-055).
+  const firstLeft = before.firstResponseAt ? team.find((m) => m.createdAt >= before.firstResponseAt!) : undefined;
   await tx.update(schema.issues).set({
-    lastCustomerMessageAt: maxDate(customer), lastTeamMessageAt: maxDate(team), firstResponseAt: team[0]?.createdAt ?? null, updatedAt: now, version: before.version + 1,
+    lastCustomerMessageAt: maxDate(customer), lastTeamMessageAt: maxDate(team), firstResponseAt: firstLeft?.createdAt ?? null, updatedAt: now, version: before.version + 1,
   }).where(eq(schema.issues.id, issueId));
   if (isOpen(before.statusCategory)) {
     const times = (ms: Message[]) => ms.map((m) => m.createdAt.getTime());

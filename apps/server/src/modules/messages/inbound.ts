@@ -1,7 +1,7 @@
 import { and, desc, eq, isNotNull } from "drizzle-orm";
 import { newId, notifies, type StatusCategory } from "@tickzy/shared";
 import { schema, type ChannelKind, type Tx } from "@tickzy/db";
-import { applyMessageToIssue, createIssue, issueKey, recordEvent, type Issue } from "../issues/domain.ts";
+import { applyMessageToIssue, createIssue, issueKey, lockCurrentIssue, recordEvent, type Issue } from "../issues/domain.ts";
 import { resolveContact, type IdentityKind } from "../customers/resolution.ts";
 import { randomBase32 } from "../../lib/tokens.ts";
 import type { MessageDoc } from "@tickzy/shared/message-ast";
@@ -82,7 +82,7 @@ export async function recordInboundMessage(tx: Tx, workspaceId: string, input: I
   const [latest] = await tx.select({ issueId: schema.messages.issueId }).from(schema.messages)
     .where(and(eq(schema.messages.conversationId, conversation!.id), isNotNull(schema.messages.issueId)))
     .orderBy(desc(schema.messages.createdAt)).limit(1);
-  let issue: Issue | undefined = latest?.issueId ? (await tx.select().from(schema.issues).where(eq(schema.issues.id, latest.issueId)))[0] : undefined;
+  let issue: Issue | undefined = latest?.issueId ? await lockCurrentIssue(tx, latest.issueId) : undefined;
 
   const contactActor = { type: "contact" as const, id: contact.contactId };
   const open = async (title: string) => createIssue(tx, workspaceId, contactActor, {

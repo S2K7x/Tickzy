@@ -11,6 +11,7 @@ import { changeStatus, createIssue, issueKey, recordEvent, type Issue } from "./
 import { authorName } from "../messages/service.ts";
 import { breachingCondition, NEXT_DUE, rematchSla, slaForIssues, type SlaDto } from "../sla/engine.ts";
 import { autoAssignByTeam } from "../teams/service.ts";
+import { mergeIssues } from "./merge.ts";
 import { listThreads, splitIssue, type SplitInput, type ThreadDto } from "./split.ts";
 
 export interface IssueDto {
@@ -28,6 +29,8 @@ export interface IssueDto {
   sla: SlaDto[];
   first_response_at: string | null; resolved_at: string | null;
   created_at: string; updated_at: string; version: number;
+  /** The issue this one was merged into (ADR-055); its conversation continues there. */
+  merged_into: { id: string; key: string } | null;
 }
 
 export interface IssueFields {
@@ -104,6 +107,8 @@ export async function toDtos(tx: Tx, rows: Issue[]): Promise<IssueDto[]> {
   const byId = <T extends { id: string }>(xs: T[]) => new Map(xs.map((x) => [x.id, x]));
   const [S, M, A, C] = [byId(statuses), byId(members), byId(accounts), byId(contacts)];
   const slas = await slaForIssues(tx, ids);
+  const targetIds = uniq(rows.map((r) => r.mergedIntoIssueId));
+  const targets = new Map(targetIds.length ? (await tx.select({ id: schema.issues.id, number: schema.issues.number }).from(schema.issues).where(inArray(schema.issues.id, targetIds))).map((t) => [t.id, t.number]) : []);
   return rows.map((r) => {
     const st = S.get(r.statusId)!;
     const m = r.assigneeMembershipId ? M.get(r.assigneeMembershipId) : undefined;
@@ -121,6 +126,7 @@ export async function toDtos(tx: Tx, rows: Issue[]): Promise<IssueDto[]> {
       fields: r.custom, sla: slas.get(r.id) ?? [],
       first_response_at: r.firstResponseAt?.toISOString() ?? null, resolved_at: r.resolvedAt?.toISOString() ?? null,
       created_at: r.createdAt.toISOString(), updated_at: r.updatedAt.toISOString(), version: r.version,
+      merged_into: r.mergedIntoIssueId ? { id: r.mergedIntoIssueId, key: issueKey(prefix, targets.get(r.mergedIntoIssueId)!) } : null,
     };
   });
 }
@@ -311,21 +317,21 @@ export function createIssuesService(db: Db, opts: IssuesServiceOptions = {}) {
             count(*) FILTER (WHERE ${OPEN} AND assignee_membership_id IS NULL)::int AS unassigned,
             count(*) FILTER (WHERE ${breachingCondition()})::int AS breaching,
             count(*) FILTER (WHERE status_category IN ('resolved','closed'))::int AS done,
-            count(*) FILTER (WHERE status_category <> 'ignored' AND created_at >= date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC')::int AS new_today,
-            count(*) FILTER (WHERE status_category <> 'ignored' AND created_at >= (date_trunc('day', now() AT TIME ZONE 'UTC') - interval '1 day') AT TIME ZONE 'UTC'
+            count(*) FILTER (WHERE status_category <> 'ignored' AND merged_into_issue_id IS NULL AND created_at >= date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC')::int AS new_today,
+            count(*) FILTER (WHERE status_category <> 'ignored' AND merged_into_issue_id IS NULL AND created_at >= (date_trunc('day', now() AT TIME ZONE 'UTC') - interval '1 day') AT TIME ZONE 'UTC'
                              AND created_at < date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC')::int AS new_yesterday,
             extract(epoch FROM avg(now() - coalesce(last_customer_message_at, created_at)) FILTER (WHERE status_category IN ('triage','waiting_on_us')))::float AS avg_wait,
-            count(*) FILTER (WHERE resolved_at >= now() - interval '7 days')::int AS resolved_7d,
-            count(*) FILTER (WHERE resolved_at >= now() - interval '14 days' AND resolved_at < now() - interval '7 days')::int AS resolved_prev_7d,
+            count(*) FILTER (WHERE merged_into_issue_id IS NULL AND resolved_at >= now() - interval '7 days')::int AS resolved_7d,
+            count(*) FILTER (WHERE merged_into_issue_id IS NULL AND resolved_at >= now() - interval '14 days' AND resolved_at < now() - interval '7 days')::int AS resolved_prev_7d,
             percentile_cont(0.5) WITHIN GROUP (ORDER BY extract(epoch FROM first_response_at - created_at))
-              FILTER (WHERE first_response_at >= now() - interval '7 days')::float AS median_frt
+              FILTER (WHERE merged_into_issue_id IS NULL AND first_response_at >= now() - interval '7 days')::float AS median_frt
           FROM issues`)).rows[0] as Record<string, number | null>;
         const series = (await tx.execute(sql`
           WITH days AS (SELECT generate_series(date_trunc('day', now() AT TIME ZONE 'UTC') - interval '13 days', date_trunc('day', now() AT TIME ZONE 'UTC'), interval '1 day') AS d)
           SELECT to_char(d, 'YYYY-MM-DD') AS day,
-            (SELECT count(*) FROM issues i WHERE i.status_category <> 'ignored' AND (i.created_at AT TIME ZONE 'UTC') >= d AND (i.created_at AT TIME ZONE 'UTC') < d + interval '1 day')::int AS created,
-            (SELECT count(*) FROM issues i WHERE (i.resolved_at AT TIME ZONE 'UTC') >= d AND (i.resolved_at AT TIME ZONE 'UTC') < d + interval '1 day')::int AS resolved,
-            (SELECT count(*) FROM issues i WHERE (i.first_response_at AT TIME ZONE 'UTC') >= d AND (i.first_response_at AT TIME ZONE 'UTC') < d + interval '1 day')::int AS first_responses,
+            (SELECT count(*) FROM issues i WHERE i.status_category <> 'ignored' AND i.merged_into_issue_id IS NULL AND (i.created_at AT TIME ZONE 'UTC') >= d AND (i.created_at AT TIME ZONE 'UTC') < d + interval '1 day')::int AS created,
+            (SELECT count(*) FROM issues i WHERE i.merged_into_issue_id IS NULL AND (i.resolved_at AT TIME ZONE 'UTC') >= d AND (i.resolved_at AT TIME ZONE 'UTC') < d + interval '1 day')::int AS resolved,
+            (SELECT count(*) FROM issues i WHERE i.merged_into_issue_id IS NULL AND (i.first_response_at AT TIME ZONE 'UTC') >= d AND (i.first_response_at AT TIME ZONE 'UTC') < d + interval '1 day')::int AS first_responses,
             (SELECT count(*) FROM messages m WHERE m.direction = 'in' AND (m.created_at AT TIME ZONE 'UTC') >= d AND (m.created_at AT TIME ZONE 'UTC') < d + interval '1 day')::int AS customer_messages,
             (SELECT count(*) FROM messages m WHERE m.direction = 'out' AND m.visibility = 'public' AND (m.created_at AT TIME ZONE 'UTC') >= d AND (m.created_at AT TIME ZONE 'UTC') < d + interval '1 day')::int AS team_replies
           FROM days ORDER BY d`)).rows as IssueStats["series"];
@@ -407,6 +413,19 @@ export function createIssuesService(db: Db, opts: IssuesServiceOptions = {}) {
       });
     },
 
+    /** Merges `other` into the issue: its conversations continue here and it is closed (FR-3.6, ADR-055). */
+    async merge(ctx: MemberContext, ref: string, other: string): Promise<{ issue: IssueDto; merged: IssueDto }> {
+      return withWorkspace(db, ctx, async (tx) => {
+        const kept = await resolveIssueRef(tx, ref);
+        const gone = await resolveIssueRef(tx, other).catch((err: unknown) => {
+          throw err instanceof AppError && err.code === "not_found" ? new AppError("validation_failed", "Issue to merge not found", [{ path: "issue", issue: "not found" }]) : err;
+        });
+        const { issue, merged } = await mergeIssues(tx, ctx.workspaceId, ctx.actor, kept.id, gone.id, await workspacePrefix(tx));
+        const [a, b] = await toDtos(tx, [issue, merged]);
+        return { issue: a!, merged: b! };
+      });
+    },
+
     /**
      * Same change applied to up to 100 issues (FR-3.10). Each issue runs in its own savepoint, so one refusal (e.g. a
      * status move the lifecycle forbids, or an issue someone else deleted) is reported without undoing the others.
@@ -449,7 +468,7 @@ export function createIssuesService(db: Db, opts: IssuesServiceOptions = {}) {
         }
         const items = [
           ...msgs.map((m) => ({ kind: "message" as const, id: m.id, created_at: m.createdAt.toISOString(), message: {
-            id: m.id, visibility: m.visibility, direction: m.direction, author: { type: m.authorType, id: m.authorId,
+            id: m.id, conversation_id: m.conversationId, visibility: m.visibility, direction: m.direction, author: { type: m.authorType, id: m.authorId,
               // A teammate who answered in Slack without a Tickzy account: their Slack name (ADR-039).
               name: names.get(`${m.authorType}:${m.authorId}`) ?? (m.authorType === "system" ? (m.meta as { slack_user_name?: string }).slack_user_name ?? null : null) }, body: { text: m.bodyText, ast: m.bodyAst },
             source: m.source, delivery_state: m.deliveryState, edited_at: m.editedAt?.toISOString() ?? null, meta: m.meta,

@@ -5,7 +5,7 @@ import { useCurrentWorkspace, useSession } from "../lib/session.ts";
 import { assignable, useMembers } from "../lib/members.ts";
 import {
   DEFAULT_SORT, describeEvent, PRIORITY_LABEL, relativeTime, SORTS, STATUS_LABEL, useIssue, useIssueList, useIssueStats, usePostMessage, useTimeline, useUpdateIssue, viewCount, VIEWS,
-  CHANNEL_LABEL, hasSeveralThreads, isProviderChannel, useDeliverableChannels, type Issue, type MessageMeta, type SortId, type TimelineItem, type ViewId,
+  CHANNEL_LABEL, hasSeveralThreads, isProviderChannel, replyTargets, useDeliverableChannels, type Issue, type MessageMeta, type SortId, type TimelineItem, type ViewId,
 } from "../lib/issues.ts";
 import { Avatar, ChannelBadge, PriorityDot, StatusChip } from "../components/issue-ui.tsx";
 import { SlaPill, SlaTimers } from "../components/sla-ui.tsx";
@@ -20,6 +20,7 @@ import { activeFilterCount, BulkBar, BulkSummary, FILTER_KEYS, FilterChips, Filt
 import { errorMessage } from "../lib/api.ts";
 import { MessageBody, shownImageIds } from "../components/MessageBody.tsx";
 import { AttachmentList } from "../components/AttachmentList.tsx";
+import { MergeIssuesDialog } from "../components/MergeIssuesDialog.tsx";
 import { SplitIssueDialog } from "../components/SplitIssueDialog.tsx";
 import { can, type Role } from "@tickzy/shared/permissions";
 
@@ -74,6 +75,10 @@ export function Inbox({ defaultView = "open" }: { defaultView?: ViewId }) {
   const [bulkSummary, setBulkSummary] = useState<{ ok: number; failed: { key: string; message: string }[] } | null>(null);
   const listKey = JSON.stringify([view, sort, q, filters]);
   useEffect(() => { setChecked([]); setBulkSummary(null); }, [listKey]);
+  // The two selected issues as they were when the dialog opened: a live list update cannot swap them.
+  const [merging, setMerging] = useState<readonly [Issue, Issue] | null>(null);
+  const canWrite = !!current && can(current.role as Role, "issues:write");
+  const pair = checked.length === 2 ? issues.filter((i) => checked.includes(i.id)) : [];
   const toggleChecked = (id: string) => { setBulkSummary(null); setChecked((c) => (c.includes(id) ? c.filter((x) => x !== id) : [...c, id])); };
 
   // Keyboard (ux-spec §2.5): j/k move, r reply, n note, e resolve, Esc back.
@@ -152,8 +157,10 @@ export function Inbox({ defaultView = "open" }: { defaultView?: ViewId }) {
         </div>
         {checked.length > 0 && (
           <BulkBar ws={ws} selected={checked} issues={issues} onSelectAll={() => setChecked(issues.map((i) => i.id))} onClear={() => setChecked([])}
+            onMerge={canWrite ? () => { if (pair.length === 2) setMerging([pair[0]!, pair[1]!]); } : undefined}
             onDone={(failed, summary) => { setChecked(failed); setBulkSummary(summary); }} />
         )}
+        {merging && <MergeIssuesDialog ws={ws} issues={merging} onClose={() => setMerging(null)} onMerged={(kept) => { setMerging(null); setChecked([]); open(kept.key); }} />}
         <p role="status" className={bulkSummary ? "m-0 border-b border-line px-4 py-2 text-[12px]" : "sr-only"}>{bulkSummary && <BulkSummary summary={bulkSummary} />}</p>
         <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto">
           {list.isPending && <p role="status" className="m-0 p-4 text-sm text-muted">Loading issues…</p>}
@@ -291,7 +298,12 @@ function IssueView({ ws, issueRef, onBack, composerRef, resolveRef }: {
           {timeline.data?.truncated && <li className="text-xs text-muted">Older activity is not shown.</li>}
         </ol>
         {splitting && <SplitIssueDialog ws={ws} issue={i} onClose={() => setSplitting(false)} />}
-        <Composer ref={composerRef} ws={ws} issue={i} onTyping={presence.onTyping} />
+        {i.merged_into ? (
+          <p className="m-0 border-t border-line bg-surface-2 px-4 py-4 text-sm md:px-6">
+            This issue was merged. The conversation continues on{" "}
+            <Link to="/inbox" search={((prev: InboxSearch) => ({ ...prev, issue: i.merged_into!.key })) as never} className="font-semibold text-accent-fg">{i.merged_into.key}</Link>.
+          </p>
+        ) : <Composer ref={composerRef} ws={ws} issue={i} items={timeline.data?.data ?? []} onTyping={presence.onTyping} />}
       </section>
       <aside aria-label="Issue details" className="hidden w-[300px] shrink-0 overflow-y-auto border-l border-line xl:block">
         <Details issue={i} ws={ws} update={update} memberName={memberName} />
@@ -418,7 +430,7 @@ function Details({ issue: i, ws, update, memberName, collapsible }: {
             onChange={(e) => update.mutate({ status: e.target.value as StatusCategory })}>
             {STATUS_CATEGORIES.filter((c) => c === i.status.category || canTransition(i.status.category, c)).map((c) => <option key={c} value={c}>{STATUS_LABEL[c]}</option>)}
           </select>
-          {closed && <span className="font-normal">Closed issues can't be reopened; a customer follow-up opens a new issue.</span>}
+          {closed && <span className="font-normal">{i.merged_into ? `Merged into ${i.merged_into.key}.` : "Closed issues can't be reopened; a customer follow-up opens a new issue."}</span>}
         </label>
         <label className="flex flex-col gap-1 text-[12px] font-semibold text-muted">
           Priority
@@ -515,13 +527,19 @@ function LabelsField({ issue: i, ws, update, className }: { issue: Issue; ws: st
   );
 }
 
-const Composer = ({ ref, ws, issue, onTyping }: { ref: React.Ref<ComposerHandle>; ws: string | null; issue: Issue; onTyping?: () => void }) => {
+const Composer = ({ ref, ws, issue, items, onTyping }: { ref: React.Ref<ComposerHandle>; ws: string | null; issue: Issue; items: readonly TimelineItem[]; onTyping?: () => void }) => {
   const [mode, setMode] = useState<"public" | "internal">("public");
   const [body, setBody] = useState("");
   const area = useRef<HTMLTextAreaElement>(null);
   const post = usePostMessage(ws, issue.key);
   const delivery = useDeliverableChannels(ws);
-  const willDeliver = !isProviderChannel(issue.channel) || !!delivery.data?.deliverable.includes(issue.channel);
+  // After a merge the issue has several customer conversations: say — and let the agent choose — where the reply goes.
+  // The choice is fixed once they start writing, so a message arriving meanwhile cannot redirect it.
+  const targets = useMemo(() => replyTargets(items), [items]);
+  const [chosen, setChosen] = useState<string | null>(null);
+  const target = targets.find((t) => t.id === chosen) ?? targets[0];
+  const channel = target && isProviderChannel(target.channel) ? target.channel as Issue["channel"] : issue.channel;
+  const willDeliver = !isProviderChannel(channel) || !!delivery.data?.deliverable.includes(channel);
   useEffect(() => {
     const handle: ComposerHandle = { focus: (m) => { setMode(m); area.current?.focus(); } };
     if (typeof ref === "function") ref(handle);
@@ -530,7 +548,7 @@ const Composer = ({ ref, ws, issue, onTyping }: { ref: React.Ref<ComposerHandle>
   async function send(e?: FormEvent) {
     e?.preventDefault();
     if (!body.trim() || post.isPending) return;
-    await post.mutateAsync({ body: body.trim(), visibility: mode }).then(() => setBody("")).catch(() => undefined);
+    await post.mutateAsync({ body: body.trim(), visibility: mode, ...(mode === "public" && targets.length > 1 ? { conversation_id: target!.id } : {}) }).then(() => { setBody(""); setChosen(null); }).catch(() => undefined);
   }
   const onKey = (e: ReactKeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); void send(); }
@@ -547,13 +565,21 @@ const Composer = ({ ref, ws, issue, onTyping }: { ref: React.Ref<ComposerHandle>
           </button>
         ))}
       </div>
+      {!internal && targets.length > 1 && (
+        <label className="flex min-w-0 items-center gap-2 text-[12px] text-muted">
+          <span className="shrink-0">Reply to</span>
+          <select aria-label="Reply to" value={target!.id} onChange={(e) => setChosen(e.target.value)} className="h-8 min-w-0 flex-1 rounded-lg border border-line bg-surface-2 px-2 text-[13px] text-fg">
+            {targets.map((t) => <option key={t.id} value={t.id}>{`${t.name} · ${CHANNEL_LABEL[t.channel as Issue["channel"]] ?? t.channel} — ${t.text.replace(/\s+/g, " ").slice(0, 60)}`}</option>)}
+          </select>
+        </label>
+      )}
       <label className="sr-only" htmlFor="composer-body">{internal ? "Internal note" : "Reply to the customer"}</label>
-      <textarea id="composer-body" ref={area} value={body} onChange={(e) => { setBody(e.target.value); onTyping?.(); }} onKeyDown={onKey} rows={3}
+      <textarea id="composer-body" ref={area} value={body} onChange={(e) => { setBody(e.target.value); if (!chosen && target) setChosen(target.id); onTyping?.(); }} onKeyDown={onKey} rows={3}
         placeholder={internal ? "Only your team sees internal notes" : "Write a reply…"}
         className="w-full resize-y rounded-xl border border-line bg-surface-2 px-3 py-2 text-sm text-fg outline-none focus:border-accent" />
       {post.isError && <p role="alert" className="m-0 text-[13px] text-danger">{errorMessage(post.error)}</p>}
       <div className="flex items-center justify-between gap-2">
-        <span className="text-[12px] text-muted">{internal ? "Never sent to the customer." : !isProviderChannel(issue.channel) ? "Visible to the customer through the API." : willDeliver ? "Sent to the customer's conversation." : `Saved on the issue but not sent: ${CHANNEL_LABEL[issue.channel]} replies are not available yet.`} ⌘↵ to send</span>
+        <span className="text-[12px] text-muted">{internal ? "Never sent to the customer." : !isProviderChannel(channel) ? "Visible to the customer through the API." : willDeliver ? "Sent to the customer's conversation." : `Saved on the issue but not sent: ${CHANNEL_LABEL[channel]} replies are not available yet.`} ⌘↵ to send</span>
         <button type="submit" disabled={!body.trim() || post.isPending} className={`${btn.primary} ${btn.md} shrink-0`}>
           {post.isPending ? "Sending…" : internal ? "Add note" : "Send"}
         </button>

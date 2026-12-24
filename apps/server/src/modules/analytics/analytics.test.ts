@@ -58,6 +58,8 @@ beforeAll(async () => {
   await fixture("F", "email", { created: "2026-03-07T23:59:59Z" }); // last second of the range
   await fixture("G", "email", { created: "2026-03-08T00:00:00Z" }); // first second after it
   await fixture("P", "email", { created: "2026-02-25T10:00:00Z", first: "2026-02-25T11:00:00Z", resolved: "2026-02-26T10:00:00Z" }); // previous period
+  await fixture("M", "email", { created: "2026-03-02T09:00:00Z", first: "2026-03-02T09:10:00Z", closed: "2026-03-03T11:00:00Z" }); // merged into A: not an issue of its own
+  await t.owner.query("UPDATE issues SET merged_into_issue_id = $2 WHERE id = $1", [ids.M, ids.A]);
   await fixture("X", "email", { created: "2026-03-02T10:00:00Z", first: "2026-03-02T10:01:00Z" }, otherWs); // another tenant
 
   // SLA timers (the policy is created after the issues, so no timers started by themselves).

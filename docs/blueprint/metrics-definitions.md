@@ -14,6 +14,9 @@ against the database and compares it with the API, so this document cannot drift
   was sent, a resolution on the day it happened, an SLA result on the day the timer finished. A range therefore
   counts facts whose time falls inside it, even for issues created earlier.
 - **Ignored issues are excluded** from every metric (FR-3.1: spam/noise never counts).
+- **Merged issues are one issue** (ADR-055): an issue merged into another is not counted in created, first response,
+  resolved, volume or product areas — the issue it was merged into is. SLA results it already had still count: merging
+  cannot improve compliance.
 - **Channel** = the channel the issue came from (`issues.channel_kind`: `slack`, `email`, `widget`, `api`, `ui`).
   The `channel` filter keeps only those issues.
 - **Durations are calendar time** in seconds (not business hours — business-hours time is what SLA compliance
@@ -40,7 +43,7 @@ Issues created in the range, by channel for "Volume by channel".
 ```sql
 -- metric: created
 SELECT count(*)::int AS value FROM issues
-WHERE workspace_id = $1 AND status_category <> 'ignored'
+WHERE workspace_id = $1 AND status_category <> 'ignored' AND merged_into_issue_id IS NULL
   AND created_at >= $2::date::timestamp AT TIME ZONE 'UTC' AND created_at < ($3::date + 1)::timestamp AT TIME ZONE 'UTC'
 ```
 
@@ -52,21 +55,21 @@ SLA at risk).
 ```sql
 -- metric: first_responses
 SELECT count(*)::int AS value FROM issues
-WHERE workspace_id = $1 AND status_category <> 'ignored'
+WHERE workspace_id = $1 AND status_category <> 'ignored' AND merged_into_issue_id IS NULL
   AND first_response_at >= $2::date::timestamp AT TIME ZONE 'UTC' AND first_response_at < ($3::date + 1)::timestamp AT TIME ZONE 'UTC'
 ```
 
 ```sql
 -- metric: median_first_response_seconds
 SELECT round(percentile_cont(0.5) WITHIN GROUP (ORDER BY greatest(round(extract(epoch FROM first_response_at - created_at)), 0)))::int AS value FROM issues
-WHERE workspace_id = $1 AND status_category <> 'ignored'
+WHERE workspace_id = $1 AND status_category <> 'ignored' AND merged_into_issue_id IS NULL
   AND first_response_at >= $2::date::timestamp AT TIME ZONE 'UTC' AND first_response_at < ($3::date + 1)::timestamp AT TIME ZONE 'UTC'
 ```
 
 ```sql
 -- metric: p90_first_response_seconds
 SELECT round(percentile_cont(0.9) WITHIN GROUP (ORDER BY greatest(round(extract(epoch FROM first_response_at - created_at)), 0)))::int AS value FROM issues
-WHERE workspace_id = $1 AND status_category <> 'ignored'
+WHERE workspace_id = $1 AND status_category <> 'ignored' AND merged_into_issue_id IS NULL
   AND first_response_at >= $2::date::timestamp AT TIME ZONE 'UTC' AND first_response_at < ($3::date + 1)::timestamp AT TIME ZONE 'UTC'
 ```
 
@@ -79,14 +82,14 @@ it counts on the new day.
 ```sql
 -- metric: resolved
 SELECT count(*)::int AS value FROM issues
-WHERE workspace_id = $1 AND status_category IN ('resolved', 'closed')
+WHERE workspace_id = $1 AND status_category IN ('resolved', 'closed') AND merged_into_issue_id IS NULL
   AND coalesce(resolved_at, closed_at) >= $2::date::timestamp AT TIME ZONE 'UTC' AND coalesce(resolved_at, closed_at) < ($3::date + 1)::timestamp AT TIME ZONE 'UTC'
 ```
 
 ```sql
 -- metric: median_resolution_seconds
 SELECT round(percentile_cont(0.5) WITHIN GROUP (ORDER BY greatest(round(extract(epoch FROM coalesce(resolved_at, closed_at) - created_at)), 0)))::int AS value FROM issues
-WHERE workspace_id = $1 AND status_category IN ('resolved', 'closed')
+WHERE workspace_id = $1 AND status_category IN ('resolved', 'closed') AND merged_into_issue_id IS NULL
   AND coalesce(resolved_at, closed_at) >= $2::date::timestamp AT TIME ZONE 'UTC' AND coalesce(resolved_at, closed_at) < ($3::date + 1)::timestamp AT TIME ZONE 'UTC'
 ```
 
@@ -158,7 +161,7 @@ WITH a AS (
     count(*) FILTER (WHERE created_at >= $2::date::timestamp AT TIME ZONE 'UTC' AND created_at < ($3::date + 1)::timestamp AT TIME ZONE 'UTC')::int AS created,
     count(*) FILTER (WHERE created_at >= $4::date::timestamp AT TIME ZONE 'UTC' AND created_at < $2::date::timestamp AT TIME ZONE 'UTC')::int AS created_previous
   FROM issues
-  WHERE workspace_id = $1 AND account_id IS NOT NULL AND status_category <> 'ignored'
+  WHERE workspace_id = $1 AND account_id IS NOT NULL AND status_category <> 'ignored' AND merged_into_issue_id IS NULL
   GROUP BY account_id
 )
 SELECT ac.id, a.open_issues, a.breaching, a.urgent_open, a.created, a.created_previous
@@ -181,7 +184,7 @@ SELECT product_area,
   count(*) FILTER (WHERE created_at >= $2::date::timestamp AT TIME ZONE 'UTC'
     AND status_category IN ('triage', 'waiting_on_us', 'waiting_on_customer', 'blocked'))::int AS open
 FROM issues
-WHERE workspace_id = $1 AND status_category <> 'ignored' AND product_area IS NOT NULL
+WHERE workspace_id = $1 AND status_category <> 'ignored' AND merged_into_issue_id IS NULL AND product_area IS NOT NULL
   AND created_at >= $4::date::timestamp AT TIME ZONE 'UTC' AND created_at < ($3::date + 1)::timestamp AT TIME ZONE 'UTC'
 GROUP BY product_area HAVING count(*) FILTER (WHERE created_at >= $2::date::timestamp AT TIME ZONE 'UTC') > 0
 ORDER BY created DESC, product_area

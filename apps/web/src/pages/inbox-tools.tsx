@@ -111,8 +111,10 @@ export function FilterChips({ ws, filters, onChange }: { ws: string | null; filt
  * says exactly which issues could not be changed and why (e.g. closed issues cannot be reopened). Failed issues stay
  * selected so they can be retried or inspected.
  */
-export function BulkBar({ ws, selected, issues, onSelectAll, onClear, onDone }: {
+export function BulkBar({ ws, selected, issues, onSelectAll, onClear, onMerge, onDone }: {
   ws: string | null; selected: string[]; issues: Issue[]; onSelectAll: () => void; onClear: () => void;
+  /** Opens the merge dialog (ADR-055); absent for members who cannot change issues. */
+  onMerge?: (() => void) | undefined;
   /** Called after each action with the ids that were not changed and a one-line summary for the live region. */
   onDone: (failedIds: string[], summary: { ok: number; failed: { key: string; message: string }[] }) => void;
 }) {
@@ -135,7 +137,10 @@ export function BulkBar({ ws, selected, issues, onSelectAll, onClear, onDone }: 
       <div className="flex items-center gap-2 text-[13px]">
         <span className="font-semibold">{n} selected</span>
         {n < issues.length && <button type="button" onClick={onSelectAll} className="font-semibold text-accent-fg">Select all {issues.length}</button>}
-        <button type="button" onClick={onClear} className={`${btn.ghost} ${btn.sm} ml-auto`}>Clear</button>
+        <span className="ml-auto flex items-center gap-1">
+          {onMerge && <button type="button" onClick={onMerge} disabled={n !== 2 || busy} title={n === 2 ? "Merge these two issues" : "Select exactly two issues to merge them"} className={`${btn.secondary} ${btn.sm}`}>Merge…</button>}
+          <button type="button" onClick={onClear} className={`${btn.ghost} ${btn.sm}`}>Clear</button>
+        </span>
       </div>
       <div className="grid grid-cols-2 gap-1.5">
         <select aria-label="Set status of selected issues" className={pick} value="" disabled={busy} onChange={(e) => void apply({ status: e.target.value as StatusCategory })}>

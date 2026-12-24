@@ -33,7 +33,7 @@
 | FR-3.3 | Priority, labels, custom fields, product area | P0 | | |
 | FR-3.4 | Assignment: manual, team round-robin | P0 | | assignment event + notification |
 | FR-3.5 | Internal notes with @mentions | P0 | | mention notifies; never sent to customer (tests) |
-| FR-3.6 | Merge and split | P1 | Split ✅ for grouped Slack threads (ADR-054); merge: T-305b-2c-2 | |
+| FR-3.6 | Merge and split | P1 | Split ✅ for grouped Slack threads (ADR-054); merge ✅ (ADR-055) | |
 | FR-3.7 | Views: system views + saved views with filters/sort | P0 | | URL reflects view; counts update realtime |
 | FR-3.8 | Search: full-text across issues/messages/accounts with operators (`from:`, `account:`, `status:`, `is:`, `channel:`) | P0 | As an agent I find past threads fast | p95 < 300 ms on 1M messages (benchmark) |
 | FR-3.9 | Realtime updates & collision presence | P0 | | other viewers shown; updates < 1s |

@@ -55,7 +55,11 @@ export async function eraseSlackConnection(tx: Tx, workspaceId: string, connecti
   await tx.insert(schema.outbox).values({ workspaceId, type: "attachment.purge_requested", payload: { prefix: slackFilesPrefix(workspaceId, conn.id) } });
 
   // 2. Titles of issues opened from Slack (taken from the first message), and the old title in their history.
-  const touched = [...new Set(erased.map((m) => m.issueId).filter((i): i is string => !!i))];
+  const holders = [...new Set(erased.map((m) => m.issueId).filter((i): i is string => !!i))];
+  // An issue whose Slack messages moved to another one by a merge still has its title from them (ADR-055).
+  const touched = holders.length ? (await tx.execute(sql`WITH RECURSIVE t AS (
+      SELECT id FROM issues WHERE id IN (${sql.join(holders.map((h) => sql`${h}`), sql`, `)})
+      UNION SELECT i.id FROM issues i JOIN t ON i.merged_into_issue_id = t.id) SELECT id FROM t`)).rows.map((r) => String(r.id)) : [];
   const retitled = touched.length
     ? await tx.update(schema.issues).set({ title: ERASED_TITLE, updatedAt: new Date() })
       .where(and(inArray(schema.issues.id, touched), eq(schema.issues.channelKind, "slack"))).returning({ id: schema.issues.id })

@@ -22,6 +22,8 @@ export interface Issue {
   sla: IssueSla[];
   first_response_at: string | null; resolved_at: string | null;
   created_at: string; updated_at: string; version: number;
+  /** The issue this one was merged into (ADR-055); its conversation continues there. */
+  merged_into?: { id: string; key: string } | null;
 }
 export interface IssueSla {
   metric: SlaMetric; state: "running" | "paused" | "achieved" | "breached" | "canceled";
@@ -29,7 +31,7 @@ export interface IssueSla {
 }
 export interface TimelineMessage {
   kind: "message"; id: string; created_at: string;
-  message: { id: string; visibility: "public" | "internal"; direction: "in" | "out"; author: { type: string; id: string | null; name: string | null }; body: { text: string; ast?: unknown }; source: string; delivery_state: string | null;
+  message: { id: string; conversation_id?: string; visibility: "public" | "internal"; direction: "in" | "out"; author: { type: string; id: string | null; name: string | null }; body: { text: string; ast?: unknown }; source: string; delivery_state: string | null;
     /** Channel facts (email): subject, sender_verified, automated_reason, spam, thread_unverified, attachments. */
     meta?: MessageMeta;
     /** Files of the message (ADR-036); links are short-lived and present only when the file is safe to serve. */
@@ -224,7 +226,7 @@ export const isProviderChannel = (channel: string) => channel === "slack" || cha
 export function usePostMessage(ws: string | null, ref: string) {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (m: { body: string; visibility: "public" | "internal" }) => api(`/v1/issues/${encodeURIComponent(ref)}/messages`, { method: "POST", body: m, workspaceId: ws }),
+    mutationFn: (m: { body: string; visibility: "public" | "internal"; conversation_id?: string }) => api(`/v1/issues/${encodeURIComponent(ref)}/messages`, { method: "POST", body: m, workspaceId: ws }),
     onSuccess: () => qc.invalidateQueries({ queryKey: issuesKey(ws) }),
   });
 }
@@ -253,10 +255,38 @@ export function useSplitIssue(ws: string | null, ref: string) {
     onSettled: () => qc.invalidateQueries({ queryKey: issuesKey(ws) }),
   });
 }
-/** Whether several Slack threads were grouped on the issue, so there is something to split. */
+/** Merges `issue` into `kept` (POST …/merge, ADR-055). */
+export function useMergeIssues(ws: string | null) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ kept, issue }: { kept: string; issue: string }) => api<{ issue: Issue; merged: Issue }>(`/v1/issues/${encodeURIComponent(kept)}/merge`, { method: "POST", body: { issue }, workspaceId: ws }),
+    onSettled: () => qc.invalidateQueries({ queryKey: issuesKey(ws) }),
+  });
+}
+
+/** A conversation a reply can go to: after a merge an issue has several (ADR-055). */
+export interface ReplyTarget { id: string; channel: string; name: string; text: string }
+/** The customer conversations of an issue, the one the customer wrote in last first — the server's default (auto-replies do not count). */
+export function replyTargets(items: readonly TimelineItem[]): ReplyTarget[] {
+  const targets = new Map<string, ReplyTarget>();
+  for (const item of items) {
+    if (item.kind !== "message" || item.message.direction !== "in" || !item.message.conversation_id || item.message.meta?.automated) continue;
+    const m = item.message;
+    targets.delete(m.conversation_id!); // re-inserted: the map ends with the latest
+    targets.set(m.conversation_id!, { id: m.conversation_id!, channel: m.source, name: m.author.name || "Customer", text: m.body.text });
+  }
+  return [...targets.values()].reverse();
+}
+
+/** Whether several Slack threads were grouped in one conversation, so there is something to split (merged conversations are not). */
 export function hasSeveralThreads(items: readonly TimelineItem[]): boolean {
-  const threads = new Set(items.flatMap((i) => (i.kind === "message" && i.message.visibility === "public" && i.message.meta?.slack_thread_ts ? [i.message.meta.slack_thread_ts] : [])));
-  return threads.size > 1;
+  const first = new Map<string | undefined, string>();
+  return items.some((i) => {
+    const ts = i.kind === "message" && i.message.visibility === "public" ? i.message.meta?.slack_thread_ts : undefined;
+    if (i.kind !== "message" || !ts) return false;
+    if (!first.has(i.message.conversation_id)) first.set(i.message.conversation_id, ts);
+    return first.get(i.message.conversation_id) !== ts;
+  });
 }
 
 /** Short relative time for lists ("now", "5m", "3h", "2d", then a date). */
@@ -277,6 +307,7 @@ const REASONS: Record<string, string> = {
   team_replied: "the team replied", customer_replied: "the customer replied", reopened_by_customer: "the customer wrote again", manual: "",
   auto_close: "it stayed resolved for 7 days",
   split: "messages moved to another issue",
+  merge: "issues were merged",
 };
 export function describeEvent(e: TimelineEvent["event"], names: { member: (membershipId: string) => string | null }): string {
   const d = e.data as Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -306,6 +337,8 @@ export function describeEvent(e: TimelineEvent["event"], names: { member: (membe
     case "issue.followup_opened": return `Customer wrote again — follow-up ${d.key} opened`;
     case "issue.split_from": return `Split from ${d.key}`;
     case "issue.split_to": return `${d.messages} message${d.messages === 1 ? "" : "s"} moved to a new issue, ${d.key}`;
+    case "issue.merged_from": return `${d.key} was merged into this issue (${d.messages} message${d.messages === 1 ? "" : "s"})`;
+    case "issue.merged_into": return `Merged into ${d.key}`;
     case "issue.message_edited": return d.source === "slack" ? "A message was edited in Slack" : "A message was edited";
     case "issue.message_deleted": return d.source === "slack" ? "A message was deleted in Slack (its text was removed here too)" : "A message was deleted";
     case "sla.warning": return `SLA warning: ${SLA_METRIC_LABEL[d.metric as string] ?? "target"} is due soon`;

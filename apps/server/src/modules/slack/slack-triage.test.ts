@@ -161,6 +161,22 @@ describe("Slack triage threads (T-307)", () => {
     expect(await count()).toBe(before);
   });
 
+  it("after a merge, notes in the merged issue's triage thread go to the issue that was kept; team replies in Slack too (ADR-055)", async () => {
+    const goes = await newIssue("Same export problem");
+    const kept = await newIssue("Export problem, the main one");
+    expect(await triage(goes)).toBe("posted");
+    const thread = (await threadOf(goes)).thread_ts as string;
+    const res = await app.inject({ method: "POST", url: `/v1/issues/${kept}/merge`, headers: auth(alice, ws), payload: { issue: goes } });
+    expect(res.statusCode, res.body).toBe(200);
+    const note = { type: "message", channel: "C0TRIAGE", user: "U0MAYA", text: "Found the cause", ts: ts(), thread_ts: thread };
+    await event(note);
+    expect((await t.owner.query("SELECT issue_id, visibility FROM messages WHERE external_id = $1", [`C0TRIAGE:${note.ts}`])).rows).toEqual([{ issue_id: kept, visibility: "internal" }]);
+    const root = (await t.owner.query("SELECT external_id FROM messages WHERE body_text = 'Same export problem'")).rows[0].external_id.split(":")[1];
+    const answer = { type: "message", channel: "C0CUST", user: "U0MAYA", text: "Fixed now", ts: ts(), thread_ts: root };
+    await event(answer);
+    expect((await t.owner.query("SELECT issue_id FROM messages WHERE external_id = $1", [`C0CUST:${answer.ts}`])).rows).toEqual([{ issue_id: kept }]);
+  });
+
   it("issue_slack_threads is tenant-isolated (RLS)", async () => {
     expect(await withWorkspace(t.database.db, { workspaceId: other }, (tx) => tx.select().from(schema.issueSlackThreads))).toEqual([]);
     expect((await withWorkspace(t.database.db, { workspaceId: ws }, (tx) => tx.select().from(schema.issueSlackThreads).where(eq(schema.issueSlackThreads.issueId, issueId))))).toHaveLength(1);

@@ -34,7 +34,9 @@ export function messageRoutes(db: Db, channels: DeliveryRegistry) {
       schema: {
         tags: ["messages"], summary: "Reply to the customer (`public`) or add an internal note (`internal`, never sent to the customer)",
         headers: WorkspaceHeader, params: z.object({ ref: z.string().max(64) }),
-        body: z.object({ body: z.string().trim().min(1).max(50_000), visibility: z.enum(["public", "internal"]) }),
+        body: z.object({ body: z.string().trim().min(1).max(50_000), visibility: z.enum(["public", "internal"]),
+          /** Which of the issue's conversations a reply goes to (a merged issue has several); default: where the customer wrote last. */
+          conversation_id: z.string().max(64).optional() }),
         response: { 201: Message },
       },
     }, async (req, reply) => {

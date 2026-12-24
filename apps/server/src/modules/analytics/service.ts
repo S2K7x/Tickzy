@@ -172,7 +172,7 @@ export function createAnalyticsService(db: Db, opts: { now?: () => Date } = {}) 
               count(*) FILTER (WHERE ${inRange})::int AS created,
               count(*) FILTER (WHERE ${inPrevious})::int AS created_previous
             FROM issues
-            WHERE workspace_id = ${ws} AND account_id IS NOT NULL AND status_category <> 'ignored'
+            WHERE workspace_id = ${ws} AND account_id IS NOT NULL AND status_category <> 'ignored' AND merged_into_issue_id IS NULL
               AND (${OPEN} OR created_at >= ${dayStart(range.prevFrom)}) ${channelCond(channels, sql`channel_kind`)}
             GROUP BY account_id
           )
@@ -187,13 +187,13 @@ export function createAnalyticsService(db: Db, opts: { now?: () => Date } = {}) 
             count(*) FILTER (WHERE ${inPrevious})::int AS previous,
             count(*) FILTER (WHERE ${inRange} AND ${OPEN})::int AS open
           FROM issues
-          WHERE workspace_id = ${ws} AND status_category <> 'ignored' AND product_area IS NOT NULL
+          WHERE workspace_id = ${ws} AND status_category <> 'ignored' AND merged_into_issue_id IS NULL AND product_area IS NOT NULL
             AND created_at >= ${dayStart(range.prevFrom)} AND created_at < ${dayEnd(range.to)} ${channelCond(channels, sql`channel_kind`)}
           GROUP BY product_area HAVING count(*) FILTER (WHERE ${inRange}) > 0
           ORDER BY created DESC, product_area
           LIMIT ${TOP_PRODUCT_AREAS_LIMIT}`)).rows as { product_area: string; created: number; previous: number; open: number }[];
         const [tot] = (await tx.execute(sql`SELECT count(*)::int AS created, count(*) FILTER (WHERE product_area IS NULL)::int AS unset
-          FROM issues WHERE workspace_id = ${ws} AND status_category <> 'ignored' AND ${inRange} ${channelCond(channels, sql`channel_kind`)}`)).rows as { created: number; unset: number }[];
+          FROM issues WHERE workspace_id = ${ws} AND status_category <> 'ignored' AND merged_into_issue_id IS NULL AND ${inRange} ${channelCond(channels, sql`channel_kind`)}`)).rows as { created: number; unset: number }[];
         return {
           range: { from: range.from, to: range.to, days: range.days },
           previous_range: { from: range.prevFrom, to: range.prevTo },

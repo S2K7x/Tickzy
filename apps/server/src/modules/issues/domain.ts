@@ -37,6 +37,32 @@ export async function recordEvent(tx: Tx, workspaceId: string, issueId: string, 
   }
 }
 
+/**
+ * Locks an issue for writing a message and returns it — or, when it was merged, the issue its conversations continue on
+ * (ADR-055). A merge in progress is waited for, so a message never lands on an issue that has just been merged.
+ * Each try is a savepoint: rolling it back releases the merged issue before the next one is locked. Holding one while
+ * waiting for the other would deadlock with a merge, which locks both.
+ */
+export async function lockCurrentIssue(tx: Tx, issueId: string): Promise<Issue> {
+  for (let id = issueId; ;) {
+    try {
+      return await tx.transaction(async (sp) => {
+        const [issue] = await sp.select().from(schema.issues).where(eq(schema.issues.id, id)).for("update");
+        if (!issue) throw new AppError("not_found", "Issue not found");
+        if (issue.mergedIntoIssueId) throw new MergedInto(issue.mergedIntoIssueId);
+        return issue;
+      });
+    } catch (err) {
+      if (!(err instanceof MergedInto)) throw err;
+      id = err.issueId;
+    }
+  }
+}
+class MergedInto extends Error {
+  readonly issueId: string;
+  constructor(issueId: string) { super("merged"); this.issueId = issueId; }
+}
+
 export interface CreateIssueInput {
   title: string;
   channelKind: ChannelKind;
@@ -73,8 +99,8 @@ export async function createIssue(tx: Tx, workspaceId: string, actor: EventActor
   return withSla!;
 }
 
-/** Built-in rules that change an issue's status (auto-close ADR-050, split ADR-054); recorded as the event's reason and `automation`. */
-export type StatusAutomation = "auto_close" | "split";
+/** Built-in rules that change an issue's status (auto-close ADR-050, split ADR-054, merge ADR-055); recorded as the event's reason and `automation`. */
+export type StatusAutomation = "auto_close" | "split" | "merge";
 
 /**
  * Status change by a person, a token or a built-in automation. `statusId` may name a custom status; its category

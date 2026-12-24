@@ -1,7 +1,7 @@
 import { and, asc, eq, inArray, sql, type SQL } from "drizzle-orm";
 import { isOpen, newId, type StatusCategory } from "@tickzy/shared";
 import {
-  addBusinessMs, applySlaEvent, cancelTimer, isFinished, correctResponseTimers, recalendarTimer, startTimer, SLA_METRICS,
+  addBusinessMs, applySlaEvent, cancelTimer, isFinished, correctResponseTimers, mergeTimers, recalendarTimer, startTimer, SLA_METRICS,
   type BusinessSchedule, type Calendar, type RemainingMessages, type SlaEvent, type SlaIssueState, type SlaMetric, type SlaPolicyTargets, type SlaTimer,
 } from "@tickzy/shared/sla";
 import { schema, type Tx } from "@tickzy/db";
@@ -207,6 +207,36 @@ export async function correctSlaAfterMove(tx: Tx, workspaceId: string, issue: Pi
       warnAt: date(warnAtFor(t, calendar, l.policy.warnPercent)), finishedAt: date(t.finishedAt), updatedAt: at }).where(eq(schema.slaTargets.id, row.id));
     if (t.state === "breached" && row.state !== "breached") await announce(tx, workspaceId, issue.id, "sla.breached", row.id, t.metric, t.finishedAt);
   }
+}
+
+/**
+ * `merged` was merged into `kept` (ADR-055): clocks still owed move to the kept issue, the rest are canceled. Both issues
+ * as they were before the merge; `now` = the kept issue after it (policy and status may have changed).
+ */
+export async function mergeSla(tx: Tx, workspaceId: string, kept: IssueRow, merged: IssueRow, now: Pick<IssueRow, "slaPolicyId" | "statusCategory">, at: Date): Promise<void> {
+  const rows = await tx.select().from(schema.slaTargets).where(inArray(schema.slaTargets.issueId, [kept.id, merged.id]))
+    .orderBy(asc(schema.slaTargets.createdAt), asc(schema.slaTargets.id)).for("update");
+  if (!rows.length) return;
+  const [policy] = now.slaPolicyId ? await tx.select().from(schema.slaPolicies).where(eq(schema.slaPolicies.id, now.slaPolicyId)) : [];
+  const schedules = await loadSchedules(tx, rows.flatMap((r) => r.scheduleIds));
+  const side = (issue: IssueRow) => {
+    const own = rows.filter((r) => r.issueId === issue.id);
+    return { rows: own, timers: own.map(toTimer), calendarFor: (i: number) => calendarOf(own[i]!.scheduleIds, schedules), status: issue.statusCategory, firstResponseAt: issue.firstResponseAt };
+  };
+  const [k, m] = [side(kept), side(merged)];
+  const plan = mergeTimers(k, m, { tracks: (metric) => !!policy?.targets[metric], resolutionPaused: !!policy && (policy.pauseResolutionIn as readonly StatusCategory[]).includes(now.statusCategory) }, at.getTime());
+  const write = async (row: TargetRow, t: SlaTimer, calendar: Calendar, moved: boolean) => {
+    if (!moved && JSON.stringify(t) === JSON.stringify(toTimer(row))) return;
+    const issueId = moved ? kept.id : row.issueId;
+    await tx.update(schema.slaTargets).set({ issueId, metric: t.metric, state: t.state, consumedMs: t.consumedMs, resumedAt: date(t.resumedAt), dueAt: date(t.dueAt),
+      warnAt: date(warnAtFor(t, calendar, policy?.warnPercent ?? 80)), finishedAt: date(t.finishedAt), updatedAt: at,
+      // The latest timer of a metric is the one that counts: a moved one is newer than the kept issue's own.
+      ...(moved ? { createdAt: sql`clock_timestamp()` } : {}) }).where(eq(schema.slaTargets.id, row.id));
+    if (t.state === "breached" && row.state !== "breached") await announce(tx, workspaceId, issueId, "sla.breached", row.id, t.metric, t.finishedAt);
+  };
+  // Canceled ones first: only one timer per metric may be open on an issue (sla_targets_one_open).
+  for (const [i, row] of k.rows.entries()) await write(row, plan.kept[i]!, k.calendarFor(i), false);
+  for (const [i, row] of m.rows.entries()) await write(row, plan.merged[i]!, m.calendarFor(i), plan.moved.includes(i));
 }
 
 /** The issue's timers for the API: the latest timer of each metric. */

@@ -240,6 +240,8 @@ export const issues = pgTable("issues", {
   updatedAt: ts("updated_at").notNull().defaultNow(),
   version: integer("version").notNull().default(1),
   slaPolicyId: text("sla_policy_id"),
+  /** The issue this one was merged into (0034, ADR-055); only on closed issues. */
+  mergedIntoIssueId: text("merged_into_issue_id"),
 });
 
 export const issueLabels = pgTable("issue_labels", {

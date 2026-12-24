@@ -3,7 +3,7 @@ import { AppError, newId } from "@tickzy/shared";
 import { schema, withWorkspace, type ChannelKind, type Db, type Tx } from "@tickzy/db";
 import type { MemberContext } from "../../http/auth.ts";
 import { resolveIssueRef } from "../issues/service.ts";
-import { applyMessageToIssue } from "../issues/domain.ts";
+import { applyMessageToIssue, issueKey, lockCurrentIssue } from "../issues/domain.ts";
 import { QUEUE_RETRY_LIMIT } from "../../jobs/queue.ts";
 import { PermanentDeliveryError, type DeliveryRegistry } from "./delivery.ts";
 
@@ -45,12 +45,17 @@ async function toDto(tx: Tx, m: MessageRow): Promise<MessageDto> {
   };
 }
 
-/** The conversation a reply belongs to: the issue's most recently active one, or a new one in the issue's channel. */
-async function replyConversation(tx: Tx, workspaceId: string, issue: typeof schema.issues.$inferSelect) {
+/**
+ * The conversation a reply belongs to: the chosen one (it must be part of the issue), else the one the customer wrote in
+ * last — a merged issue has several (ADR-055) — else the most recently active one, else a new one in the issue's channel.
+ */
+async function replyConversation(tx: Tx, workspaceId: string, issue: typeof schema.issues.$inferSelect, chosen?: string) {
   const [latest] = await tx.select({ c: schema.conversations }).from(schema.messages)
     .innerJoin(schema.conversations, eq(schema.conversations.id, schema.messages.conversationId))
-    .where(eq(schema.messages.issueId, issue.id)).orderBy(desc(schema.messages.createdAt)).limit(1);
+    .where(and(eq(schema.messages.issueId, issue.id), chosen ? eq(schema.conversations.id, chosen) : undefined))
+    .orderBy(sql`(${schema.messages.direction} = 'in' AND ${schema.messages.deletedAt} IS NULL AND NOT ${schema.messages.meta} ? 'automated') DESC`, sql`(${schema.messages.visibility} = 'public') DESC`, desc(schema.messages.createdAt)).limit(1);
   if (latest) return latest.c;
+  if (chosen) throw new AppError("validation_failed", "This conversation is not part of the issue", [{ path: "conversation_id", issue: "not part of this issue" }]);
   const [created] = await tx.insert(schema.conversations).values({ id: newId("conversation"), workspaceId, channelKind: issue.channelKind }).returning();
   return created!;
 }
@@ -58,6 +63,8 @@ async function replyConversation(tx: Tx, workspaceId: string, issue: typeof sche
 export interface PostMessageInput {
   body: string;
   visibility: "public" | "internal";
+  /** Which of the issue's conversations a reply goes to (ADR-055); default: where the customer wrote last. */
+  conversation_id?: string | undefined;
 }
 
 export function createMessagesService(db: Db, channels: DeliveryRegistry) {
@@ -69,8 +76,13 @@ export function createMessagesService(db: Db, channels: DeliveryRegistry) {
      */
     async post(ctx: MemberContext, issueRef: string, input: PostMessageInput): Promise<MessageDto> {
       return withWorkspace(db, ctx, async (tx) => {
-        const issue = await resolveIssueRef(tx, issueRef);
-        const conversation = await replyConversation(tx, ctx.workspaceId, issue);
+        const found = await resolveIssueRef(tx, issueRef);
+        const issue = await lockCurrentIssue(tx, found.id);
+        if (issue.id !== found.id) {
+          const [ws] = await tx.select({ p: schema.workspaces.issuePrefix }).from(schema.workspaces).limit(1);
+          throw new AppError("conflict", `This issue was merged. The conversation continues on ${issueKey(ws!.p, issue.number)}.`);
+        }
+        const conversation = await replyConversation(tx, ctx.workspaceId, issue, input.conversation_id);
         const deliverable = input.visibility === "public" && channels.adapterFor(conversation.channelKind) !== null;
         const now = new Date();
         const [m] = await tx.insert(schema.messages).values({
