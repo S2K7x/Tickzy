@@ -9,6 +9,8 @@ import { scanAttachment } from "../modules/attachments/scan.ts";
 import type { ObjectStore } from "../lib/storage.ts";
 import type { Scanner } from "../lib/scanner.ts";
 import type { SlackApi } from "../lib/slack-api.ts";
+import type { SlackFileDownload } from "../lib/slack-files.ts";
+import { importSlackFile, purgeSlackFiles } from "../modules/slack/files.ts";
 import type { Vault } from "../lib/vault.ts";
 import { postTriageThread } from "../modules/slack/triage.ts";
 import type { EmailTransport } from "../lib/email.ts";
@@ -29,6 +31,8 @@ export interface OutboxJob {
 export const DELIVER_MESSAGE_QUEUE = "deliver-message";
 export const PROCESS_INBOUND_QUEUE = "process-inbound";
 export const SCAN_ATTACHMENT_QUEUE = "scan-attachment";
+export const IMPORT_SLACK_FILE_QUEUE = "import-slack-file";
+export const PURGE_FILES_QUEUE = "purge-files";
 export const SLACK_TRIAGE_QUEUE = "slack-triage";
 export const WIDGET_REPLY_QUEUE = "widget-reply";
 export const WIDGET_NOTIFY_QUEUE = "widget-notify";
@@ -41,13 +45,15 @@ export const SLACK_SLA_NOTICE_QUEUE = "slack-sla-notice";
  * Central registry of event subscriptions and their consumers. Modules add entries here as they are built
  * (SLA recompute in M4, AI triage in M5, webhooks in M6 …).
  */
-export function registerConsumers(deps: { database: Database; queue: JobQueue; channels: DeliveryRegistry; ingest?: IngestRegistry | undefined; files?: { store: ObjectStore; scanner: Scanner | null } | null | undefined; slack?: { api: SlackApi; vault: Vault; appOrigin: string } | null | undefined; widgetEmail?: { email: EmailTransport; widgetOrigin: string; delayMs?: number } | null | undefined; notifyEmail?: { email: EmailTransport; appOrigin: string } | null | undefined; log: (msg: string, err?: unknown) => void }): { subscriptions: Subscriptions; start(): Promise<void> } {
+export function registerConsumers(deps: { database: Database; queue: JobQueue; channels: DeliveryRegistry; ingest?: IngestRegistry | undefined; files?: { store: ObjectStore; scanner: Scanner | null } | null | undefined; slack?: { api: SlackApi; vault: Vault; appOrigin: string; download?: SlackFileDownload } | null | undefined; widgetEmail?: { email: EmailTransport; widgetOrigin: string; delayMs?: number } | null | undefined; notifyEmail?: { email: EmailTransport; appOrigin: string } | null | undefined; log: (msg: string, err?: unknown) => void }): { subscriptions: Subscriptions; start(): Promise<void> } {
   const ingest = deps.ingest ?? createIngestRegistry();
   const subscriptions = new Subscriptions()
     .subscribe("message.created", DELIVER_MESSAGE_QUEUE)
     .subscribe("message.retry_requested", DELIVER_MESSAGE_QUEUE)
     .subscribe("inbound.received", PROCESS_INBOUND_QUEUE)
     .subscribe("attachment.received", SCAN_ATTACHMENT_QUEUE)
+    .subscribe("attachment.import_requested", IMPORT_SLACK_FILE_QUEUE)
+    .subscribe("attachment.purge_requested", PURGE_FILES_QUEUE)
     .subscribe("issue.created", SLACK_TRIAGE_QUEUE)
     .subscribe("message.delivered", WIDGET_REPLY_QUEUE)
     .subscribe("sla.warning", NOTIFY_QUEUE)
@@ -77,6 +83,15 @@ export function registerConsumers(deps: { database: Database; queue: JobQueue; c
         await scanAttachment(deps.database.db, deps.files.store, deps.files.scanner,
           { workspaceId: job.data.workspace_id, attachmentId: String(job.data.payload.attachment_id), finalAttempt: job.retryCount >= QUEUE_RETRY_LIMIT }, deps.log);
       }, { concurrency: 2 });
+      // T-305b-2b: files shared in Slack → object storage, then the scan above. Deleted/erased files leave storage.
+      await deps.queue.work<OutboxJob>(IMPORT_SLACK_FILE_QUEUE, async (job) => {
+        if (!deps.slack?.download || !deps.files) return;
+        await importSlackFile({ db: deps.database.db, api: deps.slack.api, vault: deps.slack.vault, download: deps.slack.download, store: deps.files.store, scanner: deps.files.scanner !== null, log: deps.log },
+          { workspaceId: job.data.workspace_id, attachmentId: String(job.data.payload.attachment_id), connectionId: String(job.data.payload.connection_id), finalAttempt: job.retryCount >= QUEUE_RETRY_LIMIT });
+      }, { concurrency: 2 });
+      await deps.queue.work<OutboxJob>(PURGE_FILES_QUEUE, async (job) => {
+        if (deps.files) await purgeSlackFiles(deps.files.store, { workspaceId: job.data.workspace_id, payload: job.data.payload });
+      });
       // T-307: internal Slack triage thread per new issue (ADR-041). Without Slack configured: nothing to do.
       await deps.queue.work<OutboxJob>(SLACK_TRIAGE_QUEUE, async (job) => {
         if (!deps.slack) return;

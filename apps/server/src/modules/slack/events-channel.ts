@@ -13,20 +13,23 @@ import { MAX_SLACK_TEXT, mentionedUsers, slackToPlain } from "./text.ts";
 import { formattedSlack, slackLabels, trimRichText, type RichBlock } from "./rich-text.ts";
 import { joinsGroup, tsSeconds } from "./segment.ts";
 import { revokeSlackConnection } from "./erasure.ts";
+import { filesText, recordSlackFiles, removeDeletedFiles, removeMessageFiles, trimFiles, type SlackFileRef } from "./files.ts";
 
 /**
  * Slack Events API (T-305a, ADR-039; threat model §6.2). Verify → parse → route by the receiving installation →
  * process in the worker: customer/community channels only, thread mode, bots ignored, external users are customers,
  * our own team's messages in an issue thread are team replies, edits/deletes honoured, uninstall revokes.
  */
-export interface SlackEventsOptions { signingSecret: string; api: SlackApi; vault: Vault; now?: () => number; userCacheMs?: number }
+export interface SlackEventsOptions { signingSecret: string; api: SlackApi; vault: Vault; now?: () => number; userCacheMs?: number;
+  /** Object storage exists: files are imported by the worker (ADR-036); otherwise recorded as not stored. */
+  storage?: boolean }
 
 interface SlackMessage {
   type?: string; subtype?: string; channel?: string; user?: string; text?: string; ts?: string; thread_ts?: string; bot_id?: string; app_id?: string;
-  deleted_ts?: string; files?: { name?: string; mimetype?: string; size?: number }[];
+  deleted_ts?: string; files?: SlackFileRef[];
   /** Slack's `blocks` as received; only `rich` (trimmed rich text, T-305b-2) is stored. */
   blocks?: unknown; rich?: RichBlock[];
-  message?: { user?: string; text?: string; ts?: string; thread_ts?: string; bot_id?: string; app_id?: string; edited?: { user?: string; ts?: string }; blocks?: unknown; rich?: RichBlock[] };
+  message?: { user?: string; text?: string; ts?: string; thread_ts?: string; bot_id?: string; app_id?: string; edited?: { user?: string; ts?: string }; files?: SlackFileRef[]; blocks?: unknown; rich?: RichBlock[] };
   tokens?: { bot?: string[] };
   /** reaction_added (emoji mode, ADR-042). */
   reaction?: string; item?: { type?: string; channel?: string; ts?: string };
@@ -73,12 +76,12 @@ export function slackEventsChannel(opts: SlackEventsOptions): InboundChannel {
       if (typeof team !== "string" || !team) throw new Error("no team");
       const e = p.event;
       if (e.type !== "message" && e.type !== "app_uninstalled" && e.type !== "tokens_revoked" && e.type !== "reaction_added") return { kind: "ignore", reason: `event ${String(e.type)}` };
-      // Keep only what processing uses: rich text trimmed to what we render (T-305b-2); no attachments or file URLs.
+      // Keep only what processing uses: rich text trimmed to what we render (T-305b-2), file ids without URLs.
       const text = (s: unknown) => (typeof s === "string" ? s.slice(0, MAX_SLACK_TEXT) : undefined);
       const event: SlackMessage = {
         type: e.type, subtype: e.subtype, channel: e.channel, user: e.user, text: text(e.text), rich: trimRichText(e.blocks), ts: e.ts, thread_ts: e.thread_ts, bot_id: e.bot_id, app_id: e.app_id, deleted_ts: e.deleted_ts,
-        files: Array.isArray(e.files) ? e.files.slice(0, 20).map((f) => ({ name: String(f.name ?? "file").slice(0, 200), mimetype: String(f.mimetype ?? "").slice(0, 100), size: Number(f.size) || 0 })) : undefined,
-        message: e.message ? { user: e.message.user, text: text(e.message.text), rich: trimRichText(e.message.blocks), ts: e.message.ts, thread_ts: e.message.thread_ts, bot_id: e.message.bot_id, app_id: e.message.app_id, edited: e.message.edited } : undefined,
+        files: trimFiles(e.files),
+        message: e.message ? { user: e.message.user, text: text(e.message.text), rich: trimRichText(e.message.blocks), ts: e.message.ts, thread_ts: e.message.thread_ts, bot_id: e.message.bot_id, app_id: e.message.app_id, edited: e.message.edited, files: trimFiles(e.message.files) } : undefined,
         tokens: e.tokens?.bot ? { bot: e.tokens.bot.slice(0, 50) } : undefined,
         reaction: typeof e.reaction === "string" ? e.reaction.slice(0, 100) : undefined,
         item: e.item ? { type: e.item.type, channel: e.item.channel, ts: e.item.ts } : undefined,
@@ -100,6 +103,7 @@ export function slackEventsChannel(opts: SlackEventsOptions): InboundChannel {
         await tx.insert(schema.auditLog).values({ id: newId("auditLog"), workspaceId: ev.workspaceId, actorType: "system", actorId: null, action: "slack.disconnected", targetType: "channel_connection", targetId: conn.id, metadata: { reason: e.type } });
         return "processed";
       }
+      const storage = opts.storage ?? false;
       const tokenOf = () => (JSON.parse(opts.vault.open(conn.credentialsEnc!, connectionContext(conn.workspaceId, conn.id))) as { bot_token: string }).bot_token;
       const endpointFor = async (channel: string) => (await tx.select().from(schema.channelEndpoints).where(and(eq(schema.channelEndpoints.connectionId, conn.id),
         eq(schema.channelEndpoints.kind, "slack_channel"), eq(schema.channelEndpoints.externalId, channel), eq(schema.channelEndpoints.status, "active"))))[0];
@@ -131,10 +135,10 @@ export function slackEventsChannel(opts: SlackEventsOptions): InboundChannel {
           sql`${schema.inboundEvents.payload}->'event'->>'channel' = ${e.item.channel}`, sql`${schema.inboundEvents.payload}->'event'->>'ts' = ${e.item.ts}`,
           sql`${schema.inboundEvents.payload}->'event'->>'type' = 'message'`)).limit(1);
         const original = (stored?.payload as StoredSlackEvent | undefined)?.event;
-        if (!original || original.subtype || original.bot_id || original.app_id || !original.user) return "ignored";
+        if (!original || !HANDLED.has(original.subtype) || original.bot_id || original.app_id || !original.user) return "ignored";
         const author = await authorOf(token, original.user);
         if (!author || !isExternal(author)) return "ignored"; // only customer messages become issues
-        return ingestCustomer(tx, ev.workspaceId, { endpoint, token, e: original, author, lookupName: (id) => lookup(token, conn.externalTenantId ?? "", id) });
+        return ingestCustomer(tx, ev.workspaceId, { endpoint, storage, e: original, author, lookupName: (id) => lookup(token, conn.externalTenantId ?? "", id) });
       }
 
       if (e.type !== "message" || !HANDLED.has(e.subtype) || !e.channel) return "ignored";
@@ -167,10 +171,10 @@ export function slackEventsChannel(opts: SlackEventsOptions): InboundChannel {
       if (triage) {
         // A customer can never write an internal note, even if the channel became shared later.
         if (external) return "ignored";
-        return recordTriageNote(tx, ev.workspaceId, { endpointId: endpoint.id, threadTs: e.thread_ts!, externalId, body: prepared.body, bodyAst: prepared.bodyAst, author, meta: prepared.meta(author) });
+        return recordTriageNote(tx, ev.workspaceId, { endpointId: endpoint.id, threadTs: e.thread_ts!, externalId, body: prepared.body, bodyAst: prepared.bodyAst, author, meta: prepared.meta(author), connectionId: conn.id, files: e.files, storage });
       }
-      if (external) return ingestCustomer(tx, ev.workspaceId, { endpoint, token, e, author, lookupName: (id) => lookup(token, conn.externalTenantId ?? "", id) });
-      return recordTeamReply(tx, ev.workspaceId, { endpointId: endpoint.id, channel: e.channel, parentTs: isReply ? e.thread_ts! : null, externalId, body: prepared.body, bodyAst: prepared.bodyAst, author, meta: prepared.meta(author) });
+      if (external) return ingestCustomer(tx, ev.workspaceId, { endpoint, storage, e, author, lookupName: (id) => lookup(token, conn.externalTenantId ?? "", id) });
+      return recordTeamReply(tx, ev.workspaceId, { endpointId: endpoint.id, channel: e.channel, parentTs: isReply ? e.thread_ts! : null, externalId, body: prepared.body, bodyAst: prepared.bodyAst, author, meta: prepared.meta(author), connectionId: conn.id, files: e.files, storage });
     },
   };
 }
@@ -194,11 +198,11 @@ async function renderText(text: string, rich: RichBlock[] | undefined, lookupNam
 async function prepareBody(e: SlackMessage, lookupName: (id: string) => Promise<SlackUser>) {
   const rendered = await renderText(e.text ?? "", e.rich, lookupName);
   let body = rendered.body;
-  if (!body && e.files?.length) body = e.files.map((f) => `[file: ${f.name}]`).join("\n");
+  if (!body && e.files?.length) body = filesText(e.files);
   if (!body) return null;
   return {
     body, bodyAst: rendered.bodyAst,
-    meta: (author: SlackUser) => ({ slack_user_name: author.name, ...(e.files?.length ? { attachments: e.files.map((f) => ({ name: f.name, type: f.mimetype, size: f.size, inline: false })), attachments_imported: false } : {}) }),
+    meta: (author: SlackUser) => ({ slack_user_name: author.name }),
   };
 }
 
@@ -226,7 +230,7 @@ async function timeGroup(tx: Tx, endpointId: string, slackKey: string, ts: strin
 }
 
 /** A customer's message → the right conversation for the channel's mode (ADR-039/042) → recordInboundMessage. */
-async function ingestCustomer(tx: Tx, workspaceId: string, m: { endpoint: Endpoint; token: string; e: SlackMessage; author: SlackUser; lookupName: (id: string) => Promise<SlackUser> }) {
+async function ingestCustomer(tx: Tx, workspaceId: string, m: { endpoint: Endpoint; storage: boolean; e: SlackMessage; author: SlackUser; lookupName: (id: string) => Promise<SlackUser> }) {
   const { e, author, endpoint } = m;
   if (!e.channel || !e.ts) return "ignored" as const;
   const prepared = await prepareBody(e, m.lookupName);
@@ -244,16 +248,17 @@ async function ingestCustomer(tx: Tx, workspaceId: string, m: { endpoint: Endpoi
     conversationId = await timeGroup(tx, endpoint.id, slackKey, e.ts);
   }
   if (author.email) await linkIdentityToEmailContact(tx, workspaceId, "slack", slackKey, author.email);
-  await recordInboundMessage(tx, workspaceId, {
+  const recorded = await recordInboundMessage(tx, workspaceId, {
     channel: "slack", threadKey, conversationId, endpointId: endpoint.id, externalId: `${e.channel}:${e.ts}`, sender: { kind: "slack", key: slackKey, name: author.name },
     body: prepared.body, bodyAst: prepared.bodyAst, endpointDefaultAccountId: endpoint.defaultAccountId, meta: prepared.meta(author),
   });
+  if (!recorded.duplicate) await recordSlackFiles(tx, workspaceId, { connectionId: endpoint.connectionId!, messageId: recorded.messageId, files: e.files, storage: m.storage });
   if (author.email) await addEmailIdentity(tx, workspaceId, "slack", slackKey, author.email);
   return "processed" as const;
 }
 
 /** A teammate answered in Slack, in a thread that already has an issue: the team's public reply (already delivered). */
-async function recordTeamReply(tx: Tx, workspaceId: string, m: { endpointId: string; channel: string; parentTs: string | null; externalId: string; body: string; bodyAst: MessageDoc | null; author: SlackUser; meta: Record<string, unknown> }) {
+async function recordTeamReply(tx: Tx, workspaceId: string, m: { endpointId: string; channel: string; parentTs: string | null; externalId: string; body: string; bodyAst: MessageDoc | null; author: SlackUser; meta: Record<string, unknown>; connectionId: string; files: SlackFileRef[] | undefined; storage: boolean }) {
   const [dup] = await tx.select({ id: schema.messages.id }).from(schema.messages).where(and(eq(schema.messages.source, "slack"), eq(schema.messages.externalId, m.externalId)));
   if (dup) return "ignored" as const;
   // Only a reply in the thread of an ingested message counts; top-level team chatter is not a customer request.
@@ -274,6 +279,7 @@ async function recordTeamReply(tx: Tx, workspaceId: string, m: { endpointId: str
     authorType: member ? "member" : "system", authorId: member?.id ?? null, bodyText: m.body, bodyAst: m.bodyAst, source: "slack", externalId: m.externalId,
     deliveryState: "sent", createdAt: now, meta: { ...m.meta, sent_from_slack: true },
   });
+  await recordSlackFiles(tx, workspaceId, { connectionId: m.connectionId, messageId: id, files: m.files, storage: m.storage });
   await tx.update(schema.conversations).set({ lastMessageAt: now }).where(eq(schema.conversations.id, conversation.id));
   await applyMessageToIssue(tx, workspaceId, latest.issueId, "team_public", id, now);
   await tx.insert(schema.outbox).values({ workspaceId, type: "message.created", payload: { message_id: id, issue_id: latest.issueId, visibility: "public", deliver: false, notify: false } });
@@ -283,8 +289,11 @@ async function recordTeamReply(tx: Tx, workspaceId: string, m: { endpointId: str
 async function editMessage(tx: Tx, workspaceId: string, channel: string, message: NonNullable<SlackMessage["message"]>, lookupName: (id: string) => Promise<SlackUser>) {
   const [row] = await tx.select().from(schema.messages).where(and(eq(schema.messages.source, "slack"), eq(schema.messages.externalId, `${channel}:${message.ts}`)));
   if (!row || row.deletedAt) return "ignored" as const;
+  const filesChanged = await removeDeletedFiles(tx, workspaceId, row.id, message.files);
   const { body, bodyAst } = await renderText(message.text ?? "", message.rich, lookupName);
-  if (!body || (body === row.bodyText && JSON.stringify(bodyAst) === JSON.stringify(row.bodyAst ?? null))) return "ignored" as const;
+  if (filesChanged) await tx.insert(schema.outbox).values({ workspaceId, type: "message.updated", payload: { message_id: row.id, issue_id: row.issueId } });
+  if (filesChanged && !body) return "processed" as const;
+  if (!body || (body === row.bodyText && JSON.stringify(bodyAst) === JSON.stringify(row.bodyAst ?? null))) return filesChanged ? "processed" as const : "ignored" as const;
   await tx.update(schema.messages).set({ bodyText: body, bodyAst, editedAt: new Date() }).where(eq(schema.messages.id, row.id));
   if (row.issueId) await recordEvent(tx, workspaceId, row.issueId, "issue.message_edited", { type: "system", id: null }, { message_id: row.id, source: "slack" });
   await tx.insert(schema.outbox).values({ workspaceId, type: "message.updated", payload: { message_id: row.id, issue_id: row.issueId } });
@@ -297,13 +306,14 @@ async function deleteMessage(tx: Tx, workspaceId: string, channel: string, delet
   const [row] = await tx.select().from(schema.messages).where(and(eq(schema.messages.source, "slack"), eq(schema.messages.externalId, `${channel}:${deletedTs}`)));
   if (!row || row.deletedAt) return "ignored" as const;
   await tx.update(schema.messages).set({ bodyText: "", bodyAst: null, deletedAt: new Date() }).where(eq(schema.messages.id, row.id));
+  await removeMessageFiles(tx, workspaceId, row.id);
   if (row.issueId) await recordEvent(tx, workspaceId, row.issueId, "issue.message_deleted", { type: "system", id: null }, { message_id: row.id, source: "slack" });
   await tx.insert(schema.outbox).values({ workspaceId, type: "message.updated", payload: { message_id: row.id, issue_id: row.issueId } });
   return "processed" as const;
 }
 
 /** A teammate's reply in an issue's triage thread: an internal note on the issue (never delivered — ADR-026/041). */
-async function recordTriageNote(tx: Tx, workspaceId: string, m: { endpointId: string; threadTs: string; externalId: string; body: string; bodyAst: MessageDoc | null; author: SlackUser; meta: Record<string, unknown> }) {
+async function recordTriageNote(tx: Tx, workspaceId: string, m: { endpointId: string; threadTs: string; externalId: string; body: string; bodyAst: MessageDoc | null; author: SlackUser; meta: Record<string, unknown>; connectionId: string; files: SlackFileRef[] | undefined; storage: boolean }) {
   const [thread] = await tx.select().from(schema.issueSlackThreads)
     .where(and(eq(schema.issueSlackThreads.endpointId, m.endpointId), eq(schema.issueSlackThreads.threadTs, m.threadTs)));
   if (!thread) return "ignored" as const;
@@ -324,6 +334,7 @@ async function recordTriageNote(tx: Tx, workspaceId: string, m: { endpointId: st
     authorType: member ? "member" : "system", authorId: member?.id ?? null, bodyText: m.body, bodyAst: m.bodyAst, source: "slack", externalId: m.externalId,
     deliveryState: null, createdAt: now, meta: { ...m.meta, from_slack_triage: true },
   });
+  await recordSlackFiles(tx, workspaceId, { connectionId: m.connectionId, messageId: id, files: m.files, storage: m.storage });
   await applyMessageToIssue(tx, workspaceId, thread.issueId, "team_internal", id, now);
   await tx.insert(schema.outbox).values({ workspaceId, type: "message.created", payload: { message_id: id, issue_id: thread.issueId, visibility: "internal", deliver: false, notify: false } });
   return "processed" as const;

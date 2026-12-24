@@ -31,6 +31,12 @@ export interface SlackUser {
   id: string; teamId: string; isBot: boolean; isStranger: boolean; deleted: boolean; email: string | null; name: string;
 }
 
+export interface SlackFile {
+  id: string; name: string; mimetype: string; size: number; mode: string; isExternal: boolean; isDeleted: boolean;
+  /** Where Slack serves the bytes (needs the token); must be checked to be Slack's file host before it is used. */
+  downloadUrl: string | null;
+}
+
 export interface SlackApi {
   oauthAccess(code: string, redirectUri: string): Promise<SlackOAuthResult>;
   appsUninstall(token: string): Promise<void>;
@@ -41,6 +47,8 @@ export interface SlackApi {
   usersLookupByEmail(token: string, email: string): Promise<SlackUser | null>;
   /** Sharing/state facts of one channel (ADR-041 leak guard). */
   conversationsInfo(token: string, channel: string): Promise<{ shared: boolean; archived: boolean; member: boolean }>;
+  /** Current metadata of one file, including Slack Connect files whose event carried only an id. Needs `files:read`. */
+  filesInfo(token: string, file: string): Promise<SlackFile>;
   /** Posts a message (JSON body); returns the channel and the new message's ts. */
   postMessage(token: string, message: { channel: string; text: string; thread_ts?: string | undefined; username?: string | undefined }): Promise<{ channel: string; ts: string }>;
 }
@@ -100,6 +108,14 @@ export function createSlackApi(opts: { clientId: string; clientSecret: string; b
       if (typeof b.ts !== "string") throw new SlackApiError("unexpected_post_response");
       return { channel: typeof b.channel === "string" ? b.channel : m.channel, ts: b.ts };
     },
+    async filesInfo(token, file) {
+      const f = ((await call("files.info", { auth: `Bearer ${token}`, query: { file, limit: "1" } })).file ?? {}) as Record<string, unknown>;
+      if (f.id !== file) throw new SlackApiError("unexpected_file_response");
+      const str = (v: unknown, max: number) => (typeof v === "string" ? v.slice(0, max) : "");
+      return { id: file, name: str(f.name, 500) || str(f.title, 500), mimetype: str(f.mimetype, 100), size: typeof f.size === "number" && f.size > 0 ? Math.floor(f.size) : 0,
+        mode: str(f.mode, 50), isExternal: f.is_external === true || f.mode === "external", isDeleted: f.mode === "tombstone" || f.is_tombstoned === true,
+        downloadUrl: str(f.url_private_download, 2000) || str(f.url_private, 2000) || null };
+    },
     async usersInfo(token, user) {
       return parseUser(await call("users.info", { auth: `Bearer ${token}`, query: { user } }));
     },
@@ -125,4 +141,4 @@ function parseUser(b: Record<string, unknown>): SlackUser {
 }
 
 /** Bot scopes requested at install (ADR-038 lists why each is needed). */
-export const SLACK_BOT_SCOPES = ["channels:read", "groups:read", "channels:history", "groups:history", "chat:write", "chat:write.customize", "users:read", "users:read.email", "reactions:read"];
+export const SLACK_BOT_SCOPES = ["channels:read", "groups:read", "channels:history", "groups:history", "chat:write", "chat:write.customize", "users:read", "users:read.email", "reactions:read", "files:read"];

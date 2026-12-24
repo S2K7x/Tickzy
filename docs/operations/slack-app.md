@@ -13,6 +13,7 @@ Tickzy connects to customers' Slack workspaces through **one Slack app owned by 
      | `chat:write`, `chat:write.customize` | post replies, under the agent's name and avatar (T-306); triage threads (T-307); SLA alerts as DMs and thread notes (T-402b-3b) |
      | `users:read`, `users:read.email` | map a Slack user to a customer contact by email (T-305); find an agent's own Slack account by their sign-in email for SLA DMs (T-402b-3b) |
      | `reactions:read` | the emoji ingestion mode (T-305) |
+     | `files:read` | import files shared in connected channels (T-305b-2b). Workspaces connected before this scope existed must disconnect and connect again |
    - No user scopes at install. Do **not** enable token rotation yet (irreversible; ADR-038).
 3. **Basic Information** → *App Credentials*: copy the Client ID, Client Secret and Signing Secret into the server environment as `SLACK_CLIENT_ID`, `SLACK_CLIENT_SECRET`, `SLACK_SIGNING_SECRET` (a secret manager, never the repository).
 4. Generate the token-encryption key ring: `TOKEN_ENCRYPTION_KEYS=k2026a:$(head -c 32 /dev/urandom | base64)`. Store it like a database password. To rotate: put a new key **first** (`k2027:…,k2026a:…`); keep old keys until every stored token was re-sealed.

@@ -15,6 +15,7 @@ import { createFsStore, createS3Store, type ObjectStore } from "./lib/storage.ts
 import { createClamdScanner } from "./lib/scanner.ts";
 import { createVault, localKeyWrapper, parseKeyring } from "./lib/vault.ts";
 import { createSlackApi } from "./lib/slack-api.ts";
+import { createSlackFileDownloader } from "./lib/slack-files.ts";
 import { slackEventsChannel } from "./modules/slack/events-channel.ts";
 import { slackDeliveryAdapter } from "./modules/slack/delivery-adapter.ts";
 import { widgetDeliveryAdapter } from "./modules/widget/delivery.ts";
@@ -54,7 +55,7 @@ const ingest = createIngestRegistry([
     ? [postmarkInboundChannel({ inboundDomain: config.INBOUND_EMAIL_DOMAIN, username: config.POSTMARK_INBOUND_USER, password: config.POSTMARK_INBOUND_PASSWORD,
       attachments: { store: fileStore !== null, scanner: scanner !== null } })]
     : []),
-  ...(slackApi && vault && config.SLACK_SIGNING_SECRET ? [slackEventsChannel({ signingSecret: config.SLACK_SIGNING_SECRET, api: slackApi, vault })] : []),
+  ...(slackApi && vault && config.SLACK_SIGNING_SECRET ? [slackEventsChannel({ signingSecret: config.SLACK_SIGNING_SECRET, api: slackApi, vault, storage: fileStore !== null })] : []),
 ]);
 const app = await buildApp({
   config, database, email: emailTransport, channels, ingest, files: fileStore, slackApi,
@@ -75,7 +76,7 @@ if (roleArg === "worker" || roleArg === "all") {
     channels,
     ingest,
     files: fileStore ? { store: fileStore, scanner } : null,
-    slack: slackApi && vault ? { api: slackApi, vault, appOrigin: new URL(config.APP_ORIGIN).origin } : null,
+    slack: slackApi && vault ? { api: slackApi, vault, appOrigin: new URL(config.APP_ORIGIN).origin, download: createSlackFileDownloader({ origin: config.SLACK_FILES_ORIGIN }) } : null,
     // SLA notification emails (T-402b-3a, ADR-048): from the operator sender, links back to the app.
     notifyEmail: { email: emailTransport, appOrigin: new URL(config.APP_ORIGIN).origin },
     widgetEmail: config.WIDGET_ORIGIN ? { email: emailTransport, widgetOrigin: new URL(config.WIDGET_ORIGIN).origin, ...(config.WIDGET_EMAIL_DELAY_SECONDS !== undefined ? { delayMs: config.WIDGET_EMAIL_DELAY_SECONDS * 1000 } : {}) } : null,

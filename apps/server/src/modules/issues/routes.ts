@@ -49,7 +49,7 @@ const TimelineItem = z.discriminatedUnion("kind", [
     /** Files of the message (ADR-036). Links are short-lived and present only when the file is safe to serve. */
     attachments: z.array(z.object({
       id: z.string(), name: z.string(), size: z.number(), declared_type: z.string(), inline: z.boolean(), content_id: z.string().nullable(),
-      state: z.enum(["pending", "clean", "infected", "error", "unscanned", "not_stored"]), detail: z.string().nullable(),
+      state: z.enum(["importing", "pending", "clean", "infected", "error", "unscanned", "not_stored"]), detail: z.string().nullable(),
       download_url: z.string().nullable(), inline_url: z.string().nullable(),
     })),
   }) }),

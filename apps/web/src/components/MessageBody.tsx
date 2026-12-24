@@ -66,6 +66,7 @@ function inlines(list: Inline[], img: Images): ReactNode {
 }
 
 const IMAGE_STATE: Record<Attachment["state"], string> = {
+  importing: "importing…",
   pending: "scanning for viruses…", clean: "not displayable", unscanned: "not displayable", infected: "blocked: malware detected",
   error: "not available: could not be scanned", not_stored: "not imported",
 };

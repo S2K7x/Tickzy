@@ -1,6 +1,7 @@
 import { and, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { newId } from "@tickzy/shared";
 import { schema, withWorkspace, type Db, type Tx } from "@tickzy/db";
+import { slackFilesPrefix } from "../../lib/storage.ts";
 
 /**
  * Erasing Slack data after Slack is disconnected (T-310a, ADR-044, threat model §6.4). A revoked connection gets a
@@ -45,6 +46,13 @@ export async function eraseSlackConnection(tx: Tx, workspaceId: string, connecti
       .where(and(eq(schema.messages.source, "slack"), inArray(sql`split_part(${schema.messages.externalId}, ':', 1)`, channels), sql`NOT (${schema.messages.meta} ? 'erased')`))
       .returning({ id: schema.messages.id, issueId: schema.messages.issueId, authorType: schema.messages.authorType, authorId: schema.messages.authorId })
     : [];
+
+  // Their files: rows now, the bytes by the worker after this commits (everything under the connection's prefix, ADR-036).
+  if (channels.length) {
+    await tx.delete(schema.attachments).where(inArray(schema.attachments.messageId, tx.select({ id: schema.messages.id }).from(schema.messages)
+      .where(and(eq(schema.messages.source, "slack"), inArray(sql`split_part(${schema.messages.externalId}, ':', 1)`, channels)))));
+  }
+  await tx.insert(schema.outbox).values({ workspaceId, type: "attachment.purge_requested", payload: { prefix: slackFilesPrefix(workspaceId, conn.id) } });
 
   // 2. Titles of issues opened from Slack (taken from the first message), and the old title in their history.
   const touched = [...new Set(erased.map((m) => m.issueId).filter((i): i is string => !!i))];

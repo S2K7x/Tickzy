@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { parseKeyring } from "./lib/vault.ts";
+import { SLACK_FILES_ORIGIN } from "./lib/slack-files.ts";
 
 const ConfigSchema = z
   .object({
@@ -79,6 +80,8 @@ const ConfigSchema = z
     SLACK_CLIENT_ID: z.string().min(5).max(100).optional(),
     SLACK_CLIENT_SECRET: z.string().min(10).max(200).optional(),
     SLACK_SIGNING_SECRET: z.string().min(10).max(200).optional(),
+    /** Where Slack serves file bytes; the bot token is only ever sent there. Another origin is for local tests only. */
+    SLACK_FILES_ORIGIN: z.url().default(SLACK_FILES_ORIGIN),
     SLACK_API_URL: z.url().default("https://slack.com"),
     TOKEN_ENCRYPTION_KEYS: z.string().min(10).max(4000).optional(),
     /** Google / Microsoft sign-in (T-101b, ADR-024). A provider is offered only when its client id and secret are set. */
@@ -159,6 +162,9 @@ const ConfigSchema = z
     }
     if (c.NODE_ENV === "production" && !c.SLACK_API_URL.startsWith("https://")) {
       ctx.addIssue({ code: "custom", path: ["SLACK_API_URL"], message: "SLACK_API_URL must use https in production" });
+    }
+    if (c.NODE_ENV === "production" && new URL(c.SLACK_FILES_ORIGIN).origin !== SLACK_FILES_ORIGIN) {
+      ctx.addIssue({ code: "custom", path: ["SLACK_FILES_ORIGIN"], message: `SLACK_FILES_ORIGIN must be ${SLACK_FILES_ORIGIN} in production` });
     }
     if (c.NODE_ENV === "production" && !c.COOKIE_SECURE) {
       ctx.addIssue({ code: "custom", path: ["COOKIE_SECURE"], message: "cookies must be Secure in production" });

@@ -270,7 +270,7 @@ export const messages = pgTable("messages", {
   providerMessageId: text("provider_message_id"),
 });
 
-export const ATTACHMENT_SCAN_STATES = ["pending", "clean", "infected", "error", "unscanned", "not_stored"] as const;
+export const ATTACHMENT_SCAN_STATES = ["importing", "pending", "clean", "infected", "error", "unscanned", "not_stored"] as const;
 export type AttachmentScanState = (typeof ATTACHMENT_SCAN_STATES)[number];
 /** Files of a message (0008, expanded in 0017 — ADR-036). `mime`/`filename` are sender-declared (untrusted). */
 export const attachments = pgTable("attachments", {
@@ -290,6 +290,8 @@ export const attachments = pgTable("attachments", {
   scanDetail: text("scan_detail"),
   createdAt: ts("created_at").notNull().defaultNow(),
   scannedAt: ts("scanned_at"),
+  /** Slack file id the worker imports from (0033). */
+  providerFileId: text("provider_file_id"),
 });
 
 export const issueEvents = pgTable("issue_events", {

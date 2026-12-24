@@ -27,6 +27,9 @@ export function inboundFilesPrefix(workspaceId: string, channel: string, provide
   const h = createHash("sha256").update(`${channel}\n${providerEventId}`).digest("hex").slice(0, 40);
   return `inbound/${workspaceId.toLowerCase()}/${h}`;
 }
+/** Files imported from one Slack connection (ADR-036): one prefix, so erasing the connection removes them all (ADR-044). */
+export const slackFilesPrefix = (workspaceId: string, connectionId: string) => `slack/${workspaceId.toLowerCase()}/${connectionId.toLowerCase()}`;
+export const slackFileKey = (workspaceId: string, connectionId: string, attachmentId: string) => `${slackFilesPrefix(workspaceId, connectionId)}/${attachmentId.toLowerCase()}`;
 export const inboundFileKey = (prefix: string, position: number) => `${prefix}/${position}`;
 
 /**

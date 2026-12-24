@@ -17,6 +17,7 @@ describe("AttachmentList", () => {
     const { container } = render(<AttachmentList files={[
       file({ name: "logs.zip", download_url: "https://files.example/files/f?t=abc" }),
       file({ name: "scan.pdf", state: "pending" }),
+      file({ name: "slack.csv", state: "importing" }),
       file({ name: "invoice.exe", state: "infected", detail: "Malware detected: Win.Trojan" }),
       file({ name: "big.iso", state: "not_stored", detail: "Larger than 25 MB.", size: 0 }),
       file({ name: "odd.bin", state: "error" }),
@@ -24,7 +25,7 @@ describe("AttachmentList", () => {
     ]} />);
     const items = within(screen.getByRole("list", { name: "Attachments" })).getAllByRole("listitem");
     expect(items.map((li) => li.textContent)).toEqual([
-      "logs.zip2 KB", "scan.pdf2 KBScanning for viruses…", "invoice.exe2 KBBlocked: malware detected", "big.isoNot imported: Larger than 25 MB.",
+      "logs.zip2 KB", "scan.pdf2 KBScanning for viruses…", "slack.csv2 KBImporting from Slack…", "invoice.exe2 KBBlocked: malware detected", "big.isoNot imported: Larger than 25 MB.",
       "odd.bin2 KBNot available: could not be virus-scanned", "dev.txt2 KBNot virus-scanned",
     ]);
     expect(screen.getByRole("link", { name: "logs.zip" }).getAttribute("href")).toBe("https://files.example/files/f?t=abc");

@@ -35,7 +35,7 @@ export interface TimelineMessage {
     /** Files of the message (ADR-036); links are short-lived and present only when the file is safe to serve. */
     attachments?: Attachment[] };
 }
-export type AttachmentState = "pending" | "clean" | "infected" | "error" | "unscanned" | "not_stored";
+export type AttachmentState = "importing" | "pending" | "clean" | "infected" | "error" | "unscanned" | "not_stored";
 export interface Attachment {
   id: string; name: string; size: number; declared_type: string; inline: boolean; content_id: string | null;
   state: AttachmentState; detail: string | null; download_url: string | null; inline_url: string | null;
