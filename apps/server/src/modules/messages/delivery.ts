@@ -21,6 +21,8 @@ export interface DeliveryResult {
   externalId: string;
   /** The provider's own id when it differs (Postmark MessageID — bounce/delivery webhooks carry only that). */
   providerMessageId?: string | undefined;
+  /** Facts about how it was sent, added to the message's `meta` (Slack: which token, ADR-056). */
+  meta?: Record<string, unknown> | undefined;
 }
 
 export interface ChannelAdapter {

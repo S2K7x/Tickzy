@@ -515,6 +515,18 @@ export const notificationPreferences = pgTable("notification_preferences", {
   updatedAt: ts("updated_at").notNull().defaultNow(),
 }, (t) => [primaryKey({ columns: [t.workspaceId, t.userId] })]);
 
+/** A member's own Slack authorisation for replying as themselves (T-306b, 0035, ADR-056). RLS: only your own row. */
+export const memberSlackAccounts = pgTable("member_slack_accounts", {
+  id: text("id").primaryKey(),
+  workspaceId: text("workspace_id").notNull(),
+  userId: text("user_id").notNull(),
+  connectionId: text("connection_id").notNull(),
+  slackUserId: text("slack_user_id").notNull(),
+  slackName: text("slack_name").notNull(),
+  credentialsEnc: customBytea("credentials_enc").notNull(),
+  connectedAt: ts("connected_at").notNull().defaultNow(),
+});
+
 /** Analytics rollups (T-405, 0032, ADR-052): one row per workspace, UTC day and channel, recomputed by the worker. */
 export const metricsDaily = pgTable("metrics_daily", {
   workspaceId: text("workspace_id").notNull(),

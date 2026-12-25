@@ -34,6 +34,7 @@ export const ID_PREFIXES = {
   slaPolicy: "slp",
   slaTarget: "slt",
   notification: "ntf",
+  memberSlackAccount: "msa",
   request: "req",
 } as const;
 

@@ -1,5 +1,5 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
-import { and, desc, eq, isNotNull, isNull, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import { newId } from "@tickzy/shared";
 import { schema, type Tx } from "@tickzy/db";
 import type { MessageDoc } from "@tickzy/shared/message-ast";
@@ -12,7 +12,7 @@ import { connectionContext, type Vault } from "../../lib/vault.ts";
 import { MAX_SLACK_TEXT, mentionedUsers, slackToPlain } from "./text.ts";
 import { formattedSlack, slackLabels, trimRichText, type RichBlock } from "./rich-text.ts";
 import { joinsGroup, tsSeconds } from "./segment.ts";
-import { revokeSlackConnection } from "./erasure.ts";
+import { forgetMemberSlackAccounts, revokeSlackConnection } from "./erasure.ts";
 import { filesText, recordSlackFiles, removeDeletedFiles, removeMessageFiles, trimFiles, type SlackFileRef } from "./files.ts";
 
 /**
@@ -30,13 +30,14 @@ interface SlackMessage {
   /** Slack's `blocks` as received; only `rich` (trimmed rich text, T-305b-2) is stored. */
   blocks?: unknown; rich?: RichBlock[];
   message?: { user?: string; text?: string; ts?: string; thread_ts?: string; bot_id?: string; app_id?: string; edited?: { user?: string; ts?: string }; files?: SlackFileRef[]; blocks?: unknown; rich?: RichBlock[] };
-  tokens?: { bot?: string[] };
+  tokens?: { bot?: string[]; oauth?: string[] };
   /** reaction_added (emoji mode, ADR-042). */
   reaction?: string; item?: { type?: string; channel?: string; ts?: string };
 }
-interface StoredSlackEvent { api_app_id?: string; team_id?: string; event_id?: string; event?: SlackMessage }
+interface StoredSlackEvent { api_app_id?: string; team_id?: string; event_id?: string; event_time?: number; event?: SlackMessage }
 
 const HANDLED = new Set([undefined, "thread_broadcast", "file_share", "message_changed", "message_deleted"]);
+const userIds = (v: unknown) => (Array.isArray(v) ? v.filter((u): u is string => typeof u === "string" && /^[A-Z0-9]{2,40}$/.test(u)).slice(0, 200) : []);
 const TS_RE = /^\d{1,12}\.\d{1,9}$/;
 
 export function slackEventsChannel(opts: SlackEventsOptions): InboundChannel {
@@ -68,7 +69,7 @@ export function slackEventsChannel(opts: SlackEventsOptions): InboundChannel {
     },
 
     parse({ raw }) {
-      const p = JSON.parse(raw.toString("utf8")) as { type?: string; challenge?: unknown; event_id?: unknown; team_id?: unknown; api_app_id?: unknown;
+      const p = JSON.parse(raw.toString("utf8")) as { type?: string; challenge?: unknown; event_id?: unknown; event_time?: unknown; team_id?: unknown; api_app_id?: unknown;
         authorizations?: { team_id?: unknown }[]; event?: SlackMessage };
       if (p.type === "url_verification" && typeof p.challenge === "string") return { kind: "respond", status: 200, body: { challenge: p.challenge.slice(0, 500) } };
       if (p.type !== "event_callback" || typeof p.event_id !== "string" || !p.event) return { kind: "ignore", reason: `type ${String(p.type)}` };
@@ -82,11 +83,11 @@ export function slackEventsChannel(opts: SlackEventsOptions): InboundChannel {
         type: e.type, subtype: e.subtype, channel: e.channel, user: e.user, text: text(e.text), rich: trimRichText(e.blocks), ts: e.ts, thread_ts: e.thread_ts, bot_id: e.bot_id, app_id: e.app_id, deleted_ts: e.deleted_ts,
         files: trimFiles(e.files),
         message: e.message ? { user: e.message.user, text: text(e.message.text), rich: trimRichText(e.message.blocks), ts: e.message.ts, thread_ts: e.message.thread_ts, bot_id: e.message.bot_id, app_id: e.message.app_id, edited: e.message.edited, files: trimFiles(e.message.files) } : undefined,
-        tokens: e.tokens?.bot ? { bot: e.tokens.bot.slice(0, 50) } : undefined,
+        tokens: e.tokens ? { bot: userIds(e.tokens.bot), oauth: userIds(e.tokens.oauth) } : undefined,
         reaction: typeof e.reaction === "string" ? e.reaction.slice(0, 100) : undefined,
         item: e.item ? { type: e.item.type, channel: e.item.channel, ts: e.item.ts } : undefined,
       };
-      return { kind: "event", eventId: p.event_id.slice(0, 200), route: { by: "connection", externalTenantId: team }, payload: { api_app_id: p.api_app_id, team_id: team, event_id: p.event_id, event } };
+      return { kind: "event", eventId: p.event_id.slice(0, 200), route: { by: "connection", externalTenantId: team }, payload: { api_app_id: p.api_app_id, team_id: team, event_id: p.event_id, event_time: typeof p.event_time === "number" ? p.event_time : undefined, event } };
     },
 
     async process(tx: Tx, ev: StoredInboundEvent) {
@@ -102,6 +103,17 @@ export function slackEventsChannel(opts: SlackEventsOptions): InboundChannel {
         await revokeSlackConnection(tx, conn.id); // token gone, channels off, 30-day erasure clock (ADR-044)
         await tx.insert(schema.auditLog).values({ id: newId("auditLog"), workspaceId: ev.workspaceId, actorType: "system", actorId: null, action: "slack.disconnected", targetType: "channel_connection", targetId: conn.id, metadata: { reason: e.type } });
         return "processed";
+      }
+      // Members removed the app from their own Slack account: forget their tokens (ADR-056). Without the event's time a
+      // newer authorisation could not be told apart, so nothing is forgotten (a dead token is dropped at the next reply).
+      if (e.type === "tokens_revoked") {
+        if (!e.tokens?.oauth?.length || !p.event_time) return "ignored";
+        const gone = await forgetMemberSlackAccounts(tx, conn.id, { slackUserIds: e.tokens.oauth, before: new Date(p.event_time * 1000) });
+        for (const g of gone) {
+          await tx.insert(schema.auditLog).values({ id: newId("auditLog"), workspaceId: ev.workspaceId, actorType: "system", actorId: null, action: "slack.member_disconnected", targetType: "channel_connection", targetId: conn.id,
+            metadata: { user_id: g.userId, slack_user_id: g.slackUserId, reason: e.type } });
+        }
+        return gone.length ? "processed" : "ignored";
       }
       const storage = opts.storage ?? false;
       const tokenOf = () => (JSON.parse(opts.vault.open(conn.credentialsEnc!, connectionContext(conn.workspaceId, conn.id))) as { bot_token: string }).bot_token;
@@ -151,7 +163,9 @@ export function slackEventsChannel(opts: SlackEventsOptions): InboundChannel {
 
       if (e.subtype === "message_deleted") return deleteMessage(tx, ev.workspaceId, e.channel, e.deleted_ts);
       if (e.subtype === "message_changed") {
-        if (!e.message?.ts || e.message.bot_id || e.message.app_id) return "ignored";
+        if (!e.message?.ts) return "ignored";
+        // Bots' and apps' messages are not ours to follow — except a reply an agent posted as themselves through Tickzy.
+        if ((e.message.bot_id || e.message.app_id) && !(await postedAsUser(tx, e.channel, e.message.ts, e.message.user))) return "ignored";
         const token = tokenOf();
         return editMessage(tx, ev.workspaceId, e.channel, e.message, (id) => lookup(token, conn.externalTenantId ?? "", id));
       }
@@ -260,14 +274,36 @@ async function ingestCustomer(tx: Tx, workspaceId: string, m: { endpoint: Endpoi
   return "processed" as const;
 }
 
+/** Messages of a Slack channel: read from Slack, or written in Tickzy (app or API) and posted there. */
+const SLACK_ROW_SOURCES = ["slack", "ui", "api"] as const;
+async function slackRow(tx: Tx, channel: string, ts: string | undefined) {
+  if (!ts) return undefined;
+  const [row] = await tx.select().from(schema.messages).where(and(inArray(schema.messages.source, [...SLACK_ROW_SOURCES]), eq(schema.messages.externalId, `${channel}:${ts}`)));
+  return row;
+}
+const senderOf = (meta: Record<string, unknown>) => (meta.slack_sender ?? {}) as { as?: string; user_id?: string };
+/** Whether this Slack message is a reply Tickzy posted with that person's own token (ADR-056). */
+async function postedAsUser(tx: Tx, channel: string, ts: string, slackUserId: string | undefined): Promise<boolean> {
+  const sender = senderOf((await slackRow(tx, channel, ts))?.meta ?? {});
+  return !!slackUserId && sender.as === "user" && sender.user_id === slackUserId;
+}
+/** A reply of this conversation is being posted as this Slack user right now; its Slack id is not stored yet. */
+async function beingPosted(tx: Tx, conversationId: string, slackUserId: string): Promise<boolean> {
+  const [m] = await tx.select({ id: schema.messages.id }).from(schema.messages).where(and(eq(schema.messages.conversationId, conversationId), eq(schema.messages.deliveryState, "pending"),
+    sql`${schema.messages.meta} -> 'slack_sender' ->> 'user_id' = ${slackUserId}`)).limit(1);
+  return !!m;
+}
+
 /** A teammate answered in Slack, in a thread that already has an issue: the team's public reply (already delivered). */
 async function recordTeamReply(tx: Tx, workspaceId: string, m: { endpointId: string; channel: string; parentTs: string | null; externalId: string; body: string; bodyAst: MessageDoc | null; author: SlackUser; meta: Record<string, unknown>; connectionId: string; files: SlackFileRef[] | undefined; storage: boolean }) {
-  const [dup] = await tx.select({ id: schema.messages.id }).from(schema.messages).where(and(eq(schema.messages.source, "slack"), eq(schema.messages.externalId, m.externalId)));
-  if (dup) return "ignored" as const;
   // Only a reply in the thread of an ingested message counts; top-level team chatter is not a customer request.
   const conversationId = m.parentTs ? await parentConversation(tx, m.channel, m.parentTs) : null;
   const [conversation] = conversationId ? await tx.select().from(schema.conversations).where(eq(schema.conversations.id, conversationId)) : [];
   if (!conversation) return "ignored" as const;
+  // Slack's echo of a reply posted as this person (ADR-056). In this order: a reply still being posted is retried
+  // (its marker is set before it is posted), one already posted is found by its id.
+  if (await beingPosted(tx, conversation.id, m.author.id)) throw new Error("a reply by this person is being posted; retry once its Slack id is known");
+  if (await slackRow(tx, m.channel, m.externalId.slice(m.channel.length + 1))) return "ignored" as const;
   const [latest] = await tx.select({ issueId: schema.messages.issueId }).from(schema.messages)
     .where(and(eq(schema.messages.conversationId, conversation.id), isNotNull(schema.messages.issueId))).orderBy(desc(schema.messages.createdAt)).limit(1);
   if (!latest?.issueId) return "ignored" as const;
@@ -291,8 +327,10 @@ async function recordTeamReply(tx: Tx, workspaceId: string, m: { endpointId: str
 }
 
 async function editMessage(tx: Tx, workspaceId: string, channel: string, message: NonNullable<SlackMessage["message"]>, lookupName: (id: string) => Promise<SlackUser>) {
-  const [row] = await tx.select().from(schema.messages).where(and(eq(schema.messages.source, "slack"), eq(schema.messages.externalId, `${channel}:${message.ts}`)));
+  const row = await slackRow(tx, channel, message.ts);
   if (!row || row.deletedAt) return "ignored" as const;
+  // Our own text comes back changed without anybody editing it (link previews, reply counts): only a person's edit counts.
+  if (row.source !== "slack" && !message.edited) return "ignored" as const;
   const filesChanged = await removeDeletedFiles(tx, workspaceId, row.id, message.files);
   const { body, bodyAst } = await renderText(message.text ?? "", message.rich, lookupName);
   if (filesChanged) await tx.insert(schema.outbox).values({ workspaceId, type: "message.updated", payload: { message_id: row.id, issue_id: row.issueId } });
@@ -307,7 +345,7 @@ async function editMessage(tx: Tx, workspaceId: string, channel: string, message
 /** Deletes are honoured for privacy: the text is erased; the timeline notes that a message was deleted. */
 async function deleteMessage(tx: Tx, workspaceId: string, channel: string, deletedTs: string | undefined) {
   if (!deletedTs) return "ignored" as const;
-  const [row] = await tx.select().from(schema.messages).where(and(eq(schema.messages.source, "slack"), eq(schema.messages.externalId, `${channel}:${deletedTs}`)));
+  const row = await slackRow(tx, channel, deletedTs);
   if (!row || row.deletedAt) return "ignored" as const;
   await tx.update(schema.messages).set({ bodyText: "", bodyAst: null, deletedAt: new Date() }).where(eq(schema.messages.id, row.id));
   await removeMessageFiles(tx, workspaceId, row.id);

@@ -5,7 +5,7 @@ row). **Status: draft, not submitted.** It must not be submitted before the open
 particular the founder's Slack ToS legal review (threat model §6.4).
 
 Keep this file in sync with `SLACK_BOT_SCOPES` (`apps/server/src/lib/slack-api.ts`), the event list in
-[`slack-app.md`](slack-app.md) and ADR-036/038/039/040/041/042/044.
+[`slack-app.md`](slack-app.md) and ADR-036/038/039/040/041/042/044/056.
 
 ## 1. What the app does (listing text)
 Tickzy is a customer-support inbox for B2B teams. Admins connect Slack and choose the channels Tickzy listens to:
@@ -15,7 +15,9 @@ the agent's name; teammates can discuss an issue in an internal triage thread. N
 did not enable, or that Tickzy was not invited to.
 
 ## 2. Scopes and why each is needed
-Bot scopes only; **no user scopes** are requested at install (`user_scope=""`, `slack.test.ts`).
+**No user scopes** are requested at install (`user_scope=""`, `slack.test.ts`). One optional user scope, `chat:write`, is requested
+from a support agent who chooses "Connect my Slack account", to post the replies they write in Tickzy as themselves
+(T-306b, ADR-056); it gives no read access.
 
 | Scope | Used for | Where |
 |---|---|---|
@@ -38,7 +40,7 @@ raw-event retention).
 |---|---|---|
 | What Slack data is stored? | For enabled channels: message text (converted to plain text; Slack blocks and file URLs are dropped at intake), timestamps and channel/thread ids, the author's display name, and the author's email when Slack provides it. Files shared in those channels (up to 25 MB each) with name, type and size: stored in object storage, virus-scanned, downloadable only by workspace members through short-lived links; files hosted outside Slack are never fetched. The workspace name and bot user id of the installation. | `events-channel.ts` parse step; ADR-039; files: ADR-036 amendment, `slack-files.test.ts` |
 | Raw event payloads | Kept for processing and retries, deleted after 30 days. | `purge_inbound_events`, threat model §6.1 |
-| Tokens | Bot token only, envelope-encrypted (AES-256-GCM, per-secret data key wrapped by a key-encryption key, bound to its tenant and row); never returned by the API, logged or written to the audit log. | ADR-038, `lib/vault.ts`, `slack.test.ts` |
+| Tokens | The bot token, and the user token of each agent who chose to reply as themselves (deleted when they stop, are deactivated or removed, or Slack is disconnected); envelope-encrypted (AES-256-GCM, per-secret data key wrapped by a key-encryption key, bound to its tenant and row); never returned by the API, logged or written to the audit log. | ADR-038, `lib/vault.ts`, `slack.test.ts` |
 | Who can see it? | Members of the Tickzy workspace that connected Slack. Every table is tenant-isolated with Postgres row-level security (forced) and isolation tests. | ADR-005/025, threat model §4 |
 | Training / cross-customer use | Tickzy does not train or fine-tune models on customer data, and no data or derived artefact is shared between customers. Future AI features (reply drafts) will use only the same workspace's data. | threat model §6.4, TM-8 |
 | Deletion on uninstall | On `app_uninstalled`, bot `tokens_revoked` or an admin's Disconnect: the token is deleted at once, channels stop, and **30 days later everything obtained from that Slack workspace is erased** (message text, files, titles of issues opened from Slack, names/emails of people known only from Slack, channel names, raw events). Reconnecting the same Slack workspace within 30 days cancels it; admins can erase immediately. Issues and replies the team wrote in Tickzy remain. | **ADR-044**, `slack-erasure.test.ts`, browser `e2e-slack-erasure.cjs` |

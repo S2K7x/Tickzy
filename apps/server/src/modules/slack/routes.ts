@@ -5,6 +5,7 @@ import { AppError } from "@tickzy/shared";
 import type { Db } from "@tickzy/db";
 import { requireMember, WorkspaceHeader } from "../../http/auth.ts";
 import { SlackApiError } from "../../lib/slack-api.ts";
+import { MemberSlackRefused, type createMemberSlackService } from "./member-account.ts";
 import { ENDPOINT_TYPES, INGESTION_MODES, INSTALL_RETURN, PENDING_INSTALL_TTL_MS, type PendingInstall, type createSlackService } from "./service.ts";
 
 const Channel = z.object({
@@ -24,6 +25,7 @@ function readPending(raw: string | undefined): PendingInstall | null {
   try {
     const p = JSON.parse(Buffer.from(raw, "base64url").toString("utf8")) as PendingInstall;
     if (p.returnTo !== undefined && !INSTALL_RETURN.includes(p.returnTo)) return null;
+    if (p.purpose !== undefined && p.purpose !== "member") return null;
     return typeof p.state === "string" && typeof p.workspaceId === "string" && typeof p.userId === "string" && typeof p.createdAt === "number" ? p : null;
   } catch {
     return null;
@@ -31,12 +33,13 @@ function readPending(raw: string | undefined): PendingInstall | null {
 }
 
 /** Slack connection (T-304a, ADR-038). Admins only; the install is bound to the admin's session and workspace. */
-export function slackRoutes(db: Db, service: ReturnType<typeof createSlackService>, opts: { cookieSecure: boolean; publicOrigin: string }) {
+export function slackRoutes(db: Db, service: ReturnType<typeof createSlackService>, members: ReturnType<typeof createMemberSlackService>, opts: { cookieSecure: boolean; publicOrigin: string }) {
   // `__Host-` (Secure, Path=/, no Domain): no subdomain can plant a pending install (install CSRF).
   const COOKIE = opts.cookieSecure ? "__Host-tz_slack" : "tz_slack";
   const cookieOptions = { httpOnly: true, secure: opts.cookieSecure, sameSite: "lax" as const, path: "/" };
   const back = (reply: FastifyReply, query: string, pending: PendingInstall | null) => {
     void reply.clearCookie(COOKIE, { path: "/" });
+    if (pending?.purpose === "member") return reply.redirect(`${opts.publicOrigin}/settings/slack?${query.replace(/^(?:connected|error)=/, "member=").replace(/^member=1$/, "member=connected")}`, 302);
     const page = pending?.returnTo === "setup" ? "/setup?step=slack&" : "/settings/slack?";
     return reply.redirect(`${opts.publicOrigin}${page}${query}`, 302);
   };
@@ -75,16 +78,40 @@ export function slackRoutes(db: Db, service: ReturnType<typeof createSlackServic
       if (!req.query.code) return back(reply, "error=slack_error", pending);
       try {
         req.headers["tickzy-workspace"] = checked.workspaceId;
+        if (checked.purpose === "member") {
+          await members.complete(await requireMember(db, req, "issues:reply"), req.query.code);
+          return back(reply, "connected=1", checked);
+        }
         const ctx = await requireMember(db, req, "channels:manage");
         await service.completeInstall(ctx, req.query.code);
         return back(reply, "connected=1", checked);
       } catch (err) {
+        if (err instanceof MemberSlackRefused) return back(reply, `error=${err.reason}`, checked);
         if (err instanceof AppError && err.code === "conflict") return back(reply, `error=${err.message.includes("another Tickzy") ? "taken" : "other_team"}`, checked);
         if (err instanceof AppError) return back(reply, "error=forbidden", checked);
         if (err instanceof SlackApiError) return back(reply, `error=${err.error === "enterprise_install_not_supported" ? "enterprise" : "slack_error"}`, checked);
         throw err;
       }
     });
+
+    // Reply as user (T-306b, ADR-056): each member for themselves; the same Slack callback finishes it.
+    r.get("/v1/channels/slack/me", {
+      schema: { tags: ["channels"], summary: "Your own Slack account for replying as yourself (no secrets)", headers: WorkspaceHeader,
+        response: { 200: z.object({ available: z.boolean(), team_name: z.string().nullable(), account: z.object({ name: z.string(), connected_at: z.string() }).nullable() }) } },
+    }, async (req) => members.status(await requireMember(db, req, "issues:reply")));
+
+    r.post("/v1/channels/slack/me/connect", {
+      schema: { tags: ["channels"], summary: "Start authorising your own Slack account: returns the Slack URL to open (sets a short-lived cookie)", headers: WorkspaceHeader,
+        response: { 200: z.object({ url: z.string() }) } },
+    }, async (req, reply) => {
+      const { url, pending } = await members.start(await requireMember(db, req, "issues:reply"));
+      void reply.setCookie(COOKIE, Buffer.from(JSON.stringify(pending)).toString("base64url"), { ...cookieOptions, maxAge: PENDING_INSTALL_TTL_MS / 1000 });
+      return { url };
+    });
+
+    r.delete("/v1/channels/slack/me", {
+      schema: { tags: ["channels"], summary: "Stop replying as yourself in Slack (deletes your token and revokes it at Slack)", headers: WorkspaceHeader },
+    }, async (req, reply) => { await members.disconnect(await requireMember(db, req, "issues:reply")); return reply.code(204).send(); });
 
     // ADR-044: erase a disconnected Slack workspace's data now instead of after the 30-day grace period. Irreversible.
     r.post("/v1/channels/slack/erase", {

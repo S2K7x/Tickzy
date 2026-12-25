@@ -2,6 +2,8 @@ import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, errorMessage } from "../../lib/api.ts";
 import { useCurrentWorkspace, useSession } from "../../lib/session.ts";
+import { mySlackKey } from "../../lib/slack.ts";
+import { MySlackAccount } from "./MySlackAccount.tsx";
 
 const card = "rounded-2xl border border-line bg-surface";
 const smallButton = "inline-flex h-9 items-center justify-center rounded-[10px] border border-line bg-surface px-3 text-[13px] font-semibold text-fg hover:bg-surface-2 disabled:opacity-60";
@@ -55,9 +57,12 @@ export function SlackSettings({ returnTo }: { returnTo?: "setup" } = {}) {
 
   if (current && current.role !== "admin") {
     return (
-      <div className="flex flex-col gap-2">
-        <h2 className="m-0 text-lg font-semibold">Slack</h2>
-        <p className="m-0 text-sm text-muted">Only admins can connect Slack.</p>
+      <div className="flex flex-col gap-5">
+        <div className="flex flex-col gap-1">
+          <h2 className="m-0 text-lg font-semibold">Slack</h2>
+          <p className="m-0 text-sm text-muted">Only admins can connect Slack and choose its channels.</p>
+        </div>
+        {current.role === "agent" && <MySlackAccount wsId={wsId} role={current.role} />}
       </div>
     );
   }
@@ -79,6 +84,7 @@ export function SlackSettings({ returnTo }: { returnTo?: "setup" } = {}) {
     try {
       await api("/v1/channels/slack", { method: "DELETE", workspaceId: wsId });
       await qc.invalidateQueries({ queryKey: ["slack", wsId] });
+      await qc.invalidateQueries({ queryKey: mySlackKey(wsId) });
     } catch (err) {
       setError(errorMessage(err));
     } finally {
@@ -132,6 +138,7 @@ export function SlackSettings({ returnTo }: { returnTo?: "setup" } = {}) {
         )}
       </section>
       {wsId && (q.data?.pending_erasure ?? []).map((p) => <PendingErasureNotice key={p.id} wsId={wsId} pending={p} reconnectable={!c} />)}
+      {c && !returnTo && <MySlackAccount wsId={wsId} role={current?.role} />}
       {c && wsId && <ChannelsSection wsId={wsId} />}
     </div>
   );

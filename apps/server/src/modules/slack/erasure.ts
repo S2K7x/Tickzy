@@ -13,6 +13,13 @@ export const ERASED_TITLE = "Slack conversation (content removed)";
 
 type Connection = typeof schema.channelConnections.$inferSelect;
 
+/** Forget members' own Slack tokens (ADR-056): all of a connection's, or those Slack reports revoked. */
+export async function forgetMemberSlackAccounts(tx: Tx, connectionId: string, revoked?: { slackUserIds: string[]; before: Date }): Promise<{ userId: string; slackUserId: string }[]> {
+  const ids = revoked ? sql`ARRAY[${sql.join(revoked.slackUserIds.map((u) => sql`${u}`), sql`, `)}]::text[]` : sql`NULL::text[]`;
+  const res = await tx.execute(sql`SELECT user_id, slack_user_id FROM forget_member_slack_accounts(${connectionId}, ${ids}, ${revoked?.before.toISOString() ?? null}::timestamptz)`);
+  return res.rows.map((r) => ({ userId: String(r.user_id), slackUserId: String(r.slack_user_id) }));
+}
+
 /** Revoke a Slack connection (uninstall, token revoked, admin disconnect): forget the token, disable channels, start the clock. */
 export async function revokeSlackConnection(tx: Tx, connectionId: string): Promise<void> {
   await tx.update(schema.channelConnections).set({
@@ -20,6 +27,7 @@ export async function revokeSlackConnection(tx: Tx, connectionId: string): Promi
     eraseAfter: sql`now() + make_interval(days => ${SLACK_ERASE_GRACE_DAYS})`,
   }).where(eq(schema.channelConnections.id, connectionId));
   await tx.update(schema.channelEndpoints).set({ status: "disabled", updatedAt: new Date() }).where(eq(schema.channelEndpoints.connectionId, connectionId));
+  await forgetMemberSlackAccounts(tx, connectionId);
 }
 
 /** Revoked Slack connections of this workspace whose data is not erased yet (shown in Settings). */
@@ -53,6 +61,13 @@ export async function eraseSlackConnection(tx: Tx, workspaceId: string, connecti
       .where(and(eq(schema.messages.source, "slack"), inArray(sql`split_part(${schema.messages.externalId}, ':', 1)`, channels)))));
   }
   await tx.insert(schema.outbox).values({ workspaceId, type: "attachment.purge_requested", payload: { prefix: slackFilesPrefix(workspaceId, conn.id) } });
+
+  // Replies the team wrote in Tickzy stay; the Slack user id they were posted as (ADR-056) goes.
+  if (endpoints.length) {
+    await tx.update(schema.messages).set({ meta: sql`${schema.messages.meta} #- '{slack_sender,user_id}'` })
+      .where(and(sql`${schema.messages.meta} -> 'slack_sender' ? 'user_id'`, inArray(schema.messages.conversationId,
+        tx.select({ id: schema.conversations.id }).from(schema.conversations).where(inArray(schema.conversations.endpointId, endpoints.map((e) => e.id))))));
+  }
 
   // 2. Titles of issues opened from Slack (taken from the first message), and the old title in their history.
   const holders = [...new Set(erased.map((m) => m.issueId).filter((i): i is string => !!i))];

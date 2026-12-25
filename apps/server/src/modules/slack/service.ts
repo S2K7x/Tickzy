@@ -32,7 +32,9 @@ const MAX_PAGES = 20; // 20 × 200 channels; Tier-2 method
 /** Where the browser goes after Slack's redirect: a fixed page, never a URL (no open redirect). */
 export const INSTALL_RETURN = ["settings", "setup"] as const;
 export type InstallReturn = (typeof INSTALL_RETURN)[number];
-export interface PendingInstall { state: string; workspaceId: string; userId: string; createdAt: number; returnTo?: InstallReturn }
+export interface PendingInstall { state: string; workspaceId: string; userId: string; createdAt: number; returnTo?: InstallReturn;
+  /** "member": one member authorising their own account (ADR-056), not an install. */
+  purpose?: "member" }
 export const PENDING_INSTALL_TTL_MS = 10 * 60 * 1000;
 
 export interface SlackConnectionDto {

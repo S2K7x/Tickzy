@@ -18,6 +18,7 @@ import { SavedViewsBar } from "./inbox-views.tsx";
 import type { SavedView } from "../lib/views.ts";
 import { activeFilterCount, BulkBar, BulkSummary, FILTER_KEYS, FilterChips, FilterPanel, type QueueFilters } from "./inbox-tools.tsx";
 import { errorMessage } from "../lib/api.ts";
+import { FALLBACK_REASON, useMySlack } from "../lib/slack.ts";
 import { MessageBody, shownImageIds } from "../components/MessageBody.tsx";
 import { AttachmentList } from "../components/AttachmentList.tsx";
 import { MergeIssuesDialog } from "../components/MergeIssuesDialog.tsx";
@@ -348,6 +349,7 @@ function TimelineRow({ item, memberName, undeliverable }: { item: TimelineItem; 
         {internal && <span className="ml-1.5 rounded bg-warn-soft px-1.5 py-px text-[11px] font-semibold text-warn">Internal note</span>}
         <span className="ml-1.5">{relativeTime(item.created_at)}</span>
         {m.delivery_state === "pending" && <span className="ml-1.5 text-muted">Sending…</span>}
+        {m.delivery_state === "sent" && m.meta?.slack_sender?.as === "user" && <span className="ml-1.5">from their own Slack account</span>}
         {m.delivery_state === "failed" && <span className="ml-1.5 font-semibold text-danger">Not delivered</span>}
         {undeliverable && !customer && !internal && m.delivery_state === null && (
           <span className="ml-1.5 font-semibold text-warn" title="This channel cannot deliver replies yet: the reply is saved on the issue but the customer did not receive it.">Not sent</span>
@@ -364,6 +366,9 @@ function TimelineRow({ item, memberName, undeliverable }: { item: TimelineItem; 
       </div>
       <AttachmentList files={(m.attachments ?? []).filter((a) => !a.content_id || !shownImageIds(m.body.ast, m.attachments ?? []).has(a.content_id))} />
       </>}
+      {m.delivery_state === "sent" && m.meta?.slack_sender?.fallback && (
+        <p className="m-0 max-w-[85%] text-right text-[12px] text-muted">Sent by the Tickzy app with their name: {FALLBACK_REASON[m.meta.slack_sender.fallback]}.</p>
+      )}
       {m.delivery_state === "failed" && m.meta?.delivery_error && (
         <p className="max-w-[85%] text-right text-[12px] text-danger">{m.meta.delivery_error} The customer did not receive this reply.</p>
       )}
@@ -539,6 +544,10 @@ const Composer = ({ ref, ws, issue, items, onTyping }: { ref: React.Ref<Composer
   const [chosen, setChosen] = useState<string | null>(null);
   const target = targets.find((t) => t.id === chosen) ?? targets[0];
   const channel = target && isProviderChannel(target.channel) ? target.channel as Issue["channel"] : issue.channel;
+  const session = useSession();
+  const { current } = useCurrentWorkspace(session.data);
+  const mySlack = useMySlack(ws, current?.role, channel === "slack");
+  const slackName = channel === "slack" ? mySlack.data?.account?.name : undefined;
   const willDeliver = !isProviderChannel(channel) || !!delivery.data?.deliverable.includes(channel);
   useEffect(() => {
     const handle: ComposerHandle = { focus: (m) => { setMode(m); area.current?.focus(); } };
@@ -579,7 +588,7 @@ const Composer = ({ ref, ws, issue, items, onTyping }: { ref: React.Ref<Composer
         className="w-full resize-y rounded-xl border border-line bg-surface-2 px-3 py-2 text-sm text-fg outline-none focus:border-accent" />
       {post.isError && <p role="alert" className="m-0 text-[13px] text-danger">{errorMessage(post.error)}</p>}
       <div className="flex items-center justify-between gap-2">
-        <span className="text-[12px] text-muted">{internal ? "Never sent to the customer." : !isProviderChannel(channel) ? "Visible to the customer through the API." : willDeliver ? "Sent to the customer's conversation." : `Saved on the issue but not sent: ${CHANNEL_LABEL[channel]} replies are not available yet.`} ⌘↵ to send</span>
+        <span className="text-[12px] text-muted">{internal ? "Never sent to the customer." : !isProviderChannel(channel) ? "Visible to the customer through the API." : willDeliver ? (slackName ? `Sent to the customer's conversation as you (${slackName}).` : "Sent to the customer's conversation.") : `Saved on the issue but not sent: ${CHANNEL_LABEL[channel]} replies are not available yet.`} ⌘↵ to send</span>
         <button type="submit" disabled={!body.trim() || post.isPending} className={`${btn.primary} ${btn.md} shrink-0`}>
           {post.isPending ? "Sending…" : internal ? "Add note" : "Send"}
         </button>

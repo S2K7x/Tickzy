@@ -34,6 +34,7 @@ describe("migrations", () => {
       "issues",
       "labels",
       "login_tokens",
+      "member_slack_accounts",
       "memberships",
       "messages",
       "metrics_daily",

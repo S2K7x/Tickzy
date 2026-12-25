@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient, useInfiniteQuery } from "@tanstack/react-query";
 import type { Priority, StatusCategory } from "@tickzy/shared/lifecycle";
+import type { SlackSender } from "./slack.ts";
 import { api } from "./api.ts";
 import { pollUnlessLive } from "./realtime.ts";
 import { SYSTEM_VIEWS, type SystemViewId } from "@tickzy/shared/views";
@@ -53,6 +54,8 @@ export interface MessageMeta {
   erased?: "slack_disconnected";
   /** The Slack thread the message belongs to (ADR-054). */
   slack_thread_ts?: string;
+  /** Who posted our reply in Slack: the agent themselves or the Tickzy app, and why not the agent (ADR-056). */
+  slack_sender?: SlackSender;
 }
 export interface TimelineEvent {
   kind: "event"; id: string; created_at: string;

@@ -34,7 +34,8 @@ import type { PostmarkAccountClient } from "./lib/postmark-account.ts";
 import { createFileLinks } from "./lib/file-links.ts";
 import { createVault, localKeyWrapper, parseKeyring } from "./lib/vault.ts";
 import { createSlackApi, type SlackApi } from "./lib/slack-api.ts";
-import { createSlackService } from "./modules/slack/service.ts";
+import { createSlackService, type SlackDeps } from "./modules/slack/service.ts";
+import { createMemberSlackService } from "./modules/slack/member-account.ts";
 import { slackRoutes } from "./modules/slack/routes.ts";
 import { installInfo, loadWidgetBundle, registerWidgetHostGuard, widgetFrameRoutes } from "./modules/widget/frame-routes.ts";
 import { widgetRoutes } from "./modules/widget/routes.ts";
@@ -151,8 +152,8 @@ export async function buildApp({ config, database, email, rateLimitStore = new M
   const vault = config.TOKEN_ENCRYPTION_KEYS ? createVault(localKeyWrapper(parseKeyring(config.TOKEN_ENCRYPTION_KEYS))) : null;
   const slack = slackApi !== undefined ? slackApi
     : config.SLACK_CLIENT_ID && config.SLACK_CLIENT_SECRET ? createSlackApi({ clientId: config.SLACK_CLIENT_ID, clientSecret: config.SLACK_CLIENT_SECRET, baseUrl: config.SLACK_API_URL }) : null;
-  const slackService = createSlackService({ db: database.db, api: slack, vault, clientId: config.SLACK_CLIENT_ID, redirectUri: `${publicOrigin}/v1/channels/slack/oauth/callback`, ...(now ? { now } : {}) });
-  await app.register(slackRoutes(database.db, slackService, { cookieSecure: config.COOKIE_SECURE, publicOrigin }));
+  const slackDeps: SlackDeps = { db: database.db, api: slack, vault, clientId: config.SLACK_CLIENT_ID, redirectUri: `${publicOrigin}/v1/channels/slack/oauth/callback`, ...(now ? { now } : {}) };
+  await app.register(slackRoutes(database.db, createSlackService(slackDeps), createMemberSlackService(slackDeps), { cookieSecure: config.COOKIE_SECURE, publicOrigin }));
   // Chat widget (T-308a, ADR-043): admin settings + the public visitor API.
   await app.register(widgetRoutes(database.db, vault, { store: rateLimitStore, install: installInfo(widgetBundle), ...(now ? { now } : {}) }));
   if (widgetBundle) await app.register(widgetFrameRoutes(database.db, widgetBundle));

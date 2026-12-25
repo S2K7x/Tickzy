@@ -23,6 +23,9 @@ export interface SlackOAuthResult {
   team: { id: string; name: string };
 }
 
+/** A member's own authorisation (`authed_user`): the token acts as that person (ADR-056). */
+export interface SlackUserOAuthResult { accessToken: string; userId: string; scopes: string[]; appId: string; teamId: string }
+
 export interface SlackChannel {
   id: string; name: string; isPrivate: boolean; isMember: boolean; isExtShared: boolean; isArchived: boolean; numMembers: number | null;
 }
@@ -39,6 +42,10 @@ export interface SlackFile {
 
 export interface SlackApi {
   oauthAccess(code: string, redirectUri: string): Promise<SlackOAuthResult>;
+  /** Exchanges the code of a user-scope authorisation; ignores any bot token Slack may add. */
+  oauthUserAccess(code: string, redirectUri: string): Promise<SlackUserOAuthResult>;
+  /** Revokes one token. */
+  authRevoke(token: string): Promise<void>;
   appsUninstall(token: string): Promise<void>;
   /** One page of channels the bot can see (public + private it was invited to). */
   conversationsList(token: string, cursor?: string): Promise<{ channels: SlackChannel[]; nextCursor: string | null }>;
@@ -81,6 +88,17 @@ export function createSlackApi(opts: { clientId: string; clientSecret: string; b
       if (b.is_enterprise_install === true || !team || typeof team.id !== "string") throw new SlackApiError("enterprise_install_not_supported");
       if (b.token_type !== "bot" || typeof b.access_token !== "string" || typeof b.bot_user_id !== "string" || typeof b.app_id !== "string") throw new SlackApiError("unexpected_oauth_response");
       return { accessToken: b.access_token, botUserId: b.bot_user_id, appId: b.app_id, scope: String(b.scope ?? ""), team: { id: team.id, name: String(team.name ?? "").slice(0, 200) } };
+    },
+    async oauthUserAccess(code, redirectUri) {
+      const b = await call("oauth.v2.access", { auth: basic, form: { code, redirect_uri: redirectUri } });
+      const team = b.team as { id?: unknown } | null | undefined;
+      const u = (b.authed_user ?? {}) as { id?: unknown; scope?: unknown; access_token?: unknown; token_type?: unknown };
+      if (b.is_enterprise_install === true || !team || typeof team.id !== "string") throw new SlackApiError("enterprise_install_not_supported");
+      if (u.token_type !== "user" || typeof u.access_token !== "string" || typeof u.id !== "string" || typeof b.app_id !== "string") throw new SlackApiError("unexpected_oauth_response");
+      return { accessToken: u.access_token, userId: u.id, scopes: String(u.scope ?? "").split(",").filter(Boolean), appId: b.app_id, teamId: team.id };
+    },
+    async authRevoke(token) {
+      await call("auth.revoke", { auth: `Bearer ${token}` });
     },
     async appsUninstall(token) {
       await call("apps.uninstall", { auth: basic, form: { token, client_id: opts.clientId, client_secret: opts.clientSecret } });
@@ -142,3 +160,6 @@ function parseUser(b: Record<string, unknown>): SlackUser {
 
 /** Bot scopes requested at install (ADR-038 lists why each is needed). */
 export const SLACK_BOT_SCOPES = ["channels:read", "groups:read", "channels:history", "groups:history", "chat:write", "chat:write.customize", "users:read", "users:read.email", "reactions:read", "files:read"];
+
+/** User scopes a member grants to reply as themselves (ADR-056): posting only — nothing they can read. */
+export const SLACK_USER_SCOPES = ["chat:write"];

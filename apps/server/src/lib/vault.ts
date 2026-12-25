@@ -112,5 +112,7 @@ export function createVault(wrapper: KeyWrapper): Vault {
   };
 }
 
+/** The AAD context of a member's own Slack user token (ADR-056). */
+export const memberSlackContext = (workspaceId: string, accountId: string) => `member_slack_accounts/${workspaceId}/${accountId}/credentials`;
 /** The AAD context of a channel connection's credentials: bound to the table, tenant and row. */
 export const connectionContext = (workspaceId: string, connectionId: string) => `channel_connections/${workspaceId}/${connectionId}/credentials`;

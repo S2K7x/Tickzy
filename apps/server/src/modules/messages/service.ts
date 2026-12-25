@@ -144,12 +144,13 @@ export async function deliverPendingMessage(
   const adapter = channels.adapterFor(loaded.c.channelKind);
   if (!adapter) return "skipped";
   try {
-    const { externalId, providerMessageId } = await adapter.deliver({
+    const { externalId, providerMessageId, meta } = await adapter.deliver({
       workspaceId: job.workspaceId, messageId: loaded.m.id, conversationId: loaded.c.id, externalThreadKey: loaded.c.externalThreadKey,
       endpointId: loaded.c.endpointId, bodyText: loaded.m.bodyText, bodyAst: loaded.m.bodyAst,
     });
     await withWorkspace(db, { workspaceId: job.workspaceId }, async (tx) => {
-      const updated = await tx.update(schema.messages).set({ deliveryState: "sent", externalId, providerMessageId: providerMessageId ?? null })
+      const updated = await tx.update(schema.messages).set({ deliveryState: "sent", externalId, providerMessageId: providerMessageId ?? null,
+        ...(meta ? { meta: sql`${schema.messages.meta} || ${JSON.stringify(meta)}::jsonb` } : {}) })
         .where(and(eq(schema.messages.id, loaded.m.id), eq(schema.messages.deliveryState, "pending"))).returning({ id: schema.messages.id });
       // Announce it (realtime): an open timeline otherwise keeps showing "Sending…" until reloaded.
       if (updated.length) await tx.insert(schema.outbox).values({ workspaceId: job.workspaceId, type: "message.delivered", payload: { message_id: loaded.m.id, issue_id: loaded.m.issueId } });
