@@ -49,7 +49,8 @@ WHERE workspace_id = $1 AND status_category <> 'ignored' AND merged_into_issue_i
 
 ## First response time (median, p90)
 For each issue whose **first public team reply** was sent in the range: the time from the issue's creation to that
-reply. Internal notes are not responses. Issues not answered yet are not counted (they appear in Open issues and in
+reply. Internal notes are not responses, and neither is a reply known not to have reached the customer (ADR-057; if it
+is sent again, that moment counts). Issues not answered yet are not counted (they appear in Open issues and in
 SLA at risk).
 
 ```sql

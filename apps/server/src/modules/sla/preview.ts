@@ -7,6 +7,7 @@ import type { MemberContext } from "../../http/auth.ts";
 import { issueKey } from "../issues/domain.ts";
 import { calendarOf, loadSchedules, policyMatches } from "./engine.ts";
 import { checkAccounts, checkSchedules, PolicyInput } from "./service.ts";
+import { isTurn, turnAt } from "../issues/undelivered.ts";
 
 /**
  * SLA policy preview on recent issues (T-403b, FR-5.2 "preview on recent issues", UX W8). Read-only: for the workspace's
@@ -49,22 +50,23 @@ const isCategory = (v: unknown): v is StatusCategory => typeof v === "string" &&
 async function timelines(tx: Tx, issues: readonly { id: string; createdAt: Date; statusCategory: StatusCategory }[]): Promise<Map<string, SlaEvent[]>> {
   const ids = issues.map((i) => i.id);
   const [msgs, events] = await Promise.all([
-    tx.select({ id: schema.messages.id, issueId: schema.messages.issueId, direction: schema.messages.direction, authorType: schema.messages.authorType, createdAt: schema.messages.createdAt, meta: schema.messages.meta })
+    tx.select({ id: schema.messages.id, issueId: schema.messages.issueId, direction: schema.messages.direction, authorType: schema.messages.authorType, createdAt: schema.messages.createdAt, meta: schema.messages.meta, visibility: schema.messages.visibility, deliveryState: schema.messages.deliveryState })
       .from(schema.messages).where(and(inArray(schema.messages.issueId, ids), eq(schema.messages.visibility, "public"))),
     tx.select({ issueId: schema.issueEvents.issueId, type: schema.issueEvents.type, data: schema.issueEvents.data, createdAt: schema.issueEvents.createdAt, id: schema.issueEvents.id })
       .from(schema.issueEvents).where(and(inArray(schema.issueEvents.issueId, ids), inArray(schema.issueEvents.type, ["issue.created", "issue.status_changed"])))
       .orderBy(asc(schema.issueEvents.id)),
   ]);
-  const msgAt = new Map(msgs.map((m) => [m.id, m.createdAt.getTime()]));
+  // A reply sent again caused two changes: those happened when they were recorded.
+  const msgAt = new Map(msgs.filter((m) => !m.meta.retried_at).map((m) => [m.id, m.createdAt.getTime()]));
   type Keyed = { at: number; order: number; seq: number; event: SlaEvent };
   const byIssue = new Map<string, Keyed[]>(ids.map((id) => [id, []]));
   const initial = new Map<string, StatusCategory>();
   let seq = 0;
   for (const m of msgs) {
-    if (!m.issueId) continue;
-    const at = m.createdAt.getTime();
+    if (!m.issueId || !isTurn(m)) continue; // automated mail is not a person waiting; an undelivered reply answered nobody
+    const at = turnAt(m).getTime();
     if (m.direction === "in") {
-      if (m.authorType !== "contact" || m.meta?.automated === true) continue; // automated mail is not a person waiting
+      if (m.authorType !== "contact") continue;
       byIssue.get(m.issueId)?.push({ at, order: 0, seq: seq++, event: { type: "customer_message", at } });
     } else if (m.authorType === "member" || m.authorType === "ai") {
       byIssue.get(m.issueId)?.push({ at, order: 0, seq: seq++, event: { type: "team_reply", at } });

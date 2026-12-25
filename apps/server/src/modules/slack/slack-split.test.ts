@@ -159,6 +159,22 @@ describe("splitting grouped Slack threads (FR-3.6, ADR-054)", () => {
     expect((await split(issue, [await msgId(sso)])).statusCode).toBe(422);
   });
 
+  it("an undelivered reply does not count on the original; one sent again counts from then (ADR-057)", async () => {
+    for (const again of [false, true]) {
+      const b = fresh();
+      const [one, two] = [await say("U0HANK", "One", b), await say("U0LISA", "Two", b + 60)];
+      const issue = (await issueOf("C0TIME", one))!;
+      const reply = (await api("POST", `/v1/issues/${issue}/messages`, { body: "Looking", visibility: "public" })).json().id as string;
+      const retried = new Date(Date.now() + 60_000).toISOString();
+      if (again) await q("UPDATE messages SET delivery_state = 'sent', meta = meta || jsonb_build_object('retried_at', $2::text) WHERE id = $1", [reply, retried]);
+      else await q("UPDATE messages SET delivery_state = 'failed' WHERE id = $1", [reply]);
+      expect((await split(issue, [await msgId(two)])).statusCode).toBe(201);
+      const [row] = await q("SELECT first_response_at AS f, last_team_message_at AS l FROM issues WHERE id = $1", [issue]);
+      const expected = again ? new Date(retried) : null;
+      expect(row).toEqual({ f: expected, l: expected });
+    }
+  });
+
   it("several threads move together; a title can be given", async () => {
     const b = fresh();
     const [a, c, d] = [await say("U0HANK", "One", b), await say("U0HANK", "Two", b + 60), await say("U0HANK", "Three", b + 120)];

@@ -5,6 +5,7 @@ import { applyMessageToIssue, changeStatus, createIssue, issueKey, recordEvent, 
 import { authorName } from "../messages/service.ts";
 import { titleFrom } from "../messages/inbound.ts";
 import { correctSlaAfterMove } from "../sla/engine.ts";
+import { turnAt, turnsOf } from "./undelivered.ts";
 
 /**
  * Splitting an issue (T-305b-2c, FR-3.6, ADR-054). Time mode (ADR-042) groups several top-level Slack messages into
@@ -66,8 +67,7 @@ export async function listThreads(tx: Tx, issueId: string): Promise<ThreadDto[]>
   return out;
 }
 
-const isTurn = (m: Message) => m.visibility === "public" && m.meta.automated !== true;
-const lastSide = (ms: readonly Message[]) => ms.filter(isTurn).at(-1)?.direction ?? null;
+const lastSide = (ms: readonly Message[]) => turnsOf(ms).at(-1)?.direction ?? null;
 
 /**
  * Whose turn it is on the original once messages left. Only when their leaving changed who wrote last, and only if
@@ -85,7 +85,7 @@ export async function splitIssue(tx: Tx, workspaceId: string, actor: EventActor,
   // Lock order messages → issue, as ingestion takes them (parentConversation, then applyMessageToIssue): a Slack reply
   // arriving now either lands before we read the thread, or waits and follows it to the new issue.
   await tx.select({ id: schema.messages.id }).from(schema.messages)
-    .where(and(eq(schema.messages.issueId, issueId), eq(schema.messages.source, "slack"))).orderBy(asc(schema.messages.id)).for("update");
+    .where(eq(schema.messages.issueId, issueId)).orderBy(asc(schema.messages.id)).for("update");
   const [before] = await tx.select().from(schema.issues).where(eq(schema.issues.id, issueId)).for("update");
   if (!before) throw new AppError("not_found", "Issue not found");
   if (before.statusCategory === "closed") throw new AppError("conflict", "Closed issues cannot be split.");
@@ -115,22 +115,22 @@ export async function splitIssue(tx: Tx, workspaceId: string, actor: EventActor,
   const conversationId = newId("conversation");
   await tx.insert(schema.conversations).values({ id: conversationId, workspaceId, channelKind: source!.channelKind, endpointId: source!.endpointId, externalThreadKey: from.ts, lastMessageAt: maxDate(moved) });
   await tx.update(schema.messages).set({ issueId: created.id, conversationId }).where(inArray(schema.messages.id, [...movedIds]));
-  for (const m of moved) if (isTurn(m)) await applyMessageToIssue(tx, workspaceId, created.id, m.direction === "in" ? "customer_public" : "team_public", m.id, m.createdAt);
+  for (const m of turnsOf(moved)) await applyMessageToIssue(tx, workspaceId, created.id, m.direction === "in" ? "customer_public" : "team_public", m.id, turnAt(m));
 
   // 2. The original, without them: timestamps, response timers, and whose turn it is.
   const now = new Date();
   await tx.update(schema.conversations).set({ lastMessageAt: maxDate(left.filter((m) => m.conversationId === source!.id)) }).where(eq(schema.conversations.id, source!.id));
-  const turns = left.filter(isTurn);
+  const turns = turnsOf(left);
   const customer = turns.filter((m) => m.direction === "in");
   const team = turns.filter((m) => m.direction === "out");
   // Replies that came with a merged issue before this one was answered are not its first response (ADR-055).
-  const firstLeft = before.firstResponseAt ? team.find((m) => m.createdAt >= before.firstResponseAt!) : undefined;
+  const firstLeft = before.firstResponseAt ? team.find((m) => turnAt(m) >= before.firstResponseAt!) : undefined;
   await tx.update(schema.issues).set({
-    lastCustomerMessageAt: maxDate(customer), lastTeamMessageAt: maxDate(team), firstResponseAt: firstLeft?.createdAt ?? null, updatedAt: now, version: before.version + 1,
+    lastCustomerMessageAt: maxDate(customer), lastTeamMessageAt: team.length ? turnAt(team.at(-1)!) : null, firstResponseAt: firstLeft ? turnAt(firstLeft) : null, updatedAt: now, version: before.version + 1,
   }).where(eq(schema.issues.id, issueId));
   if (isOpen(before.statusCategory)) {
-    const times = (ms: Message[]) => ms.map((m) => m.createdAt.getTime());
-    await correctSlaAfterMove(tx, workspaceId, before, { customerAt: times(customer), teamAt: times(team), movedTeamAt: times(moved.filter((m) => isTurn(m) && m.direction === "out")) }, now);
+    const times = (ms: Message[]) => ms.map((m) => turnAt(m).getTime());
+    await correctSlaAfterMove(tx, workspaceId, before, { customerAt: times(customer), teamAt: times(team), movedTeamAt: times(turnsOf(moved).filter((m) => m.direction === "out")) }, now);
   }
   const turn = turnAfterSplit(before.statusCategory, lastSide(messages), lastSide(left));
   if (turn) await changeStatus(tx, workspaceId, { type: "system", id: null }, issueId, { category: turn }, { now, automation: "split" });

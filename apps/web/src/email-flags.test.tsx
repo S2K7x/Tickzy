@@ -87,6 +87,7 @@ describe("inbound email flags", () => {
       "GET /v1/issues/ACME-9/timeline": { status: 200, body: { truncated: false, data: [
         out("msg_a", "On its way", "pending", {}),
         out("msg_b", "Bounced reply", "failed", { delivery_error: "The email bounced (HardBounce): mailbox not found." }),
+        out("msg_d", "Unwanted reply", "failed", { spam_complaint: true, delivery_error: "The recipient marked this email as spam." }),
         out("msg_c", "Delivered reply", "sent", { delivered_at: "2026-11-27T09:06:00Z" }),
       ] } },
       "GET /v1/channels/delivery": { status: 200, body: { deliverable: ["email"] } },
@@ -103,6 +104,9 @@ describe("inbound email flags", () => {
     const bounced = items.find((li) => li.textContent?.includes("Bounced reply"))!;
     expect(within(bounced).getByText("Not delivered")).toBeTruthy();
     expect(within(bounced).getByText(/mailbox not found\. The customer did not receive this reply\./)).toBeTruthy();
+    const spam = items.find((li) => li.textContent?.includes("Unwanted reply"))!; // it arrived: not "not delivered"
+    expect(within(spam).getByText("Marked as spam")).toBeTruthy();
+    expect(spam.textContent).not.toMatch(/did not receive|Not delivered/);
     const ok = items.find((li) => li.textContent?.includes("Delivered reply"))!;
     expect(within(ok).queryByText(/Not delivered|Sending|Not sent/)).toBeNull();
   });

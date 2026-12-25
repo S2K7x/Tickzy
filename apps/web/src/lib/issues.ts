@@ -48,6 +48,8 @@ export interface MessageMeta {
   attachments?: { name: string; type: string; size: number; inline: boolean }[]; attachments_imported?: boolean;
   /** Outbound (T-303a): why the channel did not deliver the reply; when the receiving mail server accepted it. */
   delivery_error?: string; delivered_at?: string;
+  /** The customer reported the email as spam: it did arrive. */
+  spam_complaint?: boolean;
   /** Remote images removed from a formatted email (tracking / IP leak, ADR-035). */
   images_blocked?: number;
   /** ADR-044: the text came from a Slack workspace that was disconnected, and was erased. */
@@ -311,6 +313,7 @@ const REASONS: Record<string, string> = {
   auto_close: "it stayed resolved for 7 days",
   split: "messages moved to another issue",
   merge: "issues were merged",
+  reply_undelivered: "a reply did not reach the customer",
 };
 export function describeEvent(e: TimelineEvent["event"], names: { member: (membershipId: string) => string | null }): string {
   const d = e.data as Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any

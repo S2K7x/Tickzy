@@ -67,7 +67,7 @@ const until = async (fn, label, ms = 15000) => {
     const r = await fetch(u, { method: m, headers: { "content-type": "application/json", "tickzy-workspace": w }, body: b ? JSON.stringify(b) : undefined });
     return { status: r.status, json: await r.json().catch(() => null) };
   }, [method, url, body, ws]);
-  check(JSON.stringify((await api("GET", "/v1/channels/delivery")).json) === JSON.stringify({ deliverable: ["email"] }), "email is a deliverable channel");
+  check((await api("GET", "/v1/channels/delivery")).json.deliverable.includes("email"), "email is a deliverable channel");
   const address = (await api("POST", "/v1/channels/email/addresses", { name: "Support" })).json.address;
 
   const first = inbound(address);
@@ -111,7 +111,23 @@ const until = async (fn, label, ms = 15000) => {
   const reason = tl.getByText(/The email bounced \(HardBounce\).*The customer did not receive this reply\./);
   await reason.waitFor({ timeout: 15000 });
   check(await tl.getByText("Not delivered", { exact: true }).isVisible(), "bounced reply shows Not delivered + the reason (live, no reload)");
+  // T-303b-2a: the customer did not get it, so it is our turn again, and the timeline says why.
+  await tl.getByText("Status → Waiting on us · automatically, because a reply did not reach the customer").waitFor({ timeout: 15000 });
+  const turned = (await api("GET", `/v1/issues/${issue.key}`)).json;
+  check(turned.status.category === "waiting_on_us", "bounced reply: the issue is Waiting on us again, with the reason on the timeline (live)");
+  check(turned.first_response_at !== null, "the earlier, delivered reply still counts as the first response");
   await page.screenshot({ path: path.join(shots, "email-outbound-1440.png") });
+
+  // An out-of-office answer reported as a "bounce" is not a lost reply; sending the bounced one again hands the turn over.
+  const bouncedId = (await timelineMsg("ETA is Friday")).id;
+  const again = await api("POST", `/v1/messages/${bouncedId}/retry`, {});
+  check(again.status === 200 && (await api("GET", `/v1/issues/${issue.key}`)).json.status.category === "waiting_on_customer", "sent again: the customer's turn");
+  await until(async () => (await timelineMsg("ETA is Friday"))?.delivery_state === "sent", "retried reply sent");
+  await webhook({ RecordType: "Bounce", MessageID: `pm-e2e-out-${RUN}-${n}`, Type: "AutoResponder", TypeCode: 64, Email: "hank@globex-e2e.com" }, { "x-pm-webhook-trace-id": `trace-ooo-${stamp}` });
+  await page.waitForTimeout(2000);
+  check((await timelineMsg("ETA is Friday")).delivery_state === "sent", "an out-of-office answer does not mark the reply Not delivered");
+  await tl.getByText("Not delivered", { exact: true }).waitFor({ state: "hidden", timeout: 15000 });
+  check(true, "the retried reply no longer shows Not delivered (live)");
 
   // Inactive recipient: Postmark answers 422/406 → failed at once, no retries.
   await webhook(inbound(address, { FromFull: { Email: "gone@globex-e2e.com", Name: "Gone" }, Subject: "Old address" }));
@@ -121,6 +137,8 @@ const until = async (fn, label, ms = 15000) => {
   await page.getByRole("button", { name: "Send" }).click();
   await tl.getByText(/recipient's address is inactive/).waitFor({ timeout: 15000 });
   check(sent.filter((s) => s.body.To === "gone@globex-e2e.com").length === 1, "inactive recipient: one attempt, no retries, reason shown");
+  const goneNow = (await api("GET", `/v1/issues/${gone.key}`)).json;
+  check(goneNow.status.category === "waiting_on_us" && goneNow.first_response_at === null, "inactive recipient: still Waiting on us, not counted as answered");
 
   await axeCheck(page, "outbound email states (light, incl. contrast)");
   await page.emulateMedia({ colorScheme: "dark" });

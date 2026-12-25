@@ -99,8 +99,8 @@ export async function createIssue(tx: Tx, workspaceId: string, actor: EventActor
   return withSla!;
 }
 
-/** Built-in rules that change an issue's status (auto-close ADR-050, split ADR-054, merge ADR-055); recorded as the event's reason and `automation`. */
-export type StatusAutomation = "auto_close" | "split" | "merge";
+/** Built-in rules that change an issue's status (auto-close ADR-050, split ADR-054, merge ADR-055, undelivered reply ADR-057); recorded as the event's reason and `automation`. */
+export type StatusAutomation = "auto_close" | "split" | "merge" | "reply_undelivered";
 
 /**
  * Status change by a person, a token or a built-in automation. `statusId` may name a custom status; its category

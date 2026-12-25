@@ -350,7 +350,7 @@ function TimelineRow({ item, memberName, undeliverable }: { item: TimelineItem; 
         <span className="ml-1.5">{relativeTime(item.created_at)}</span>
         {m.delivery_state === "pending" && <span className="ml-1.5 text-muted">Sending…</span>}
         {m.delivery_state === "sent" && m.meta?.slack_sender?.as === "user" && <span className="ml-1.5">from their own Slack account</span>}
-        {m.delivery_state === "failed" && <span className="ml-1.5 font-semibold text-danger">Not delivered</span>}
+        {m.delivery_state === "failed" && <span className="ml-1.5 font-semibold text-danger">{m.meta?.spam_complaint ? "Marked as spam" : "Not delivered"}</span>}
         {undeliverable && !customer && !internal && m.delivery_state === null && (
           <span className="ml-1.5 font-semibold text-warn" title="This channel cannot deliver replies yet: the reply is saved on the issue but the customer did not receive it.">Not sent</span>
         )}
@@ -370,7 +370,7 @@ function TimelineRow({ item, memberName, undeliverable }: { item: TimelineItem; 
         <p className="m-0 max-w-[85%] text-right text-[12px] text-muted">Sent by the Tickzy app with their name: {FALLBACK_REASON[m.meta.slack_sender.fallback]}.</p>
       )}
       {m.delivery_state === "failed" && m.meta?.delivery_error && (
-        <p className="max-w-[85%] text-right text-[12px] text-danger">{m.meta.delivery_error} The customer did not receive this reply.</p>
+        <p className="max-w-[85%] text-right text-[12px] text-danger">{m.meta.delivery_error}{m.meta.spam_complaint ? "" : " The customer did not receive this reply."}</p>
       )}
     </li>
   );

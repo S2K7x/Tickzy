@@ -5,6 +5,7 @@ import { newId } from "@tickzy/shared";
 import type { InboundChannel, InboundFile, StoredInboundEvent } from "../ingest/channel.ts";
 import { inboundFileKey, inboundFilesPrefix } from "../../lib/storage.ts";
 import { recordInboundMessage } from "../messages/inbound.ts";
+import { failDelivery } from "../issues/undelivered.ts";
 import { formattedEmail } from "./html-ast.ts";
 import { inboundRecipient, normalizeEmail, withoutAttachmentContent, type PostmarkInbound } from "./parse.ts";
 
@@ -23,6 +24,8 @@ interface DeliveryEventPayload {
   Email?: string; Recipient?: string; BouncedAt?: string; DeliveredAt?: string; Inactive?: boolean;
 }
 const DELIVERY_RECORDS = new Set(["Bounce", "Delivery", "SpamComplaint"]);
+/** Postmark reports these as bounces, but they are answers to an email that arrived (Bounce API types, 2026-12-25). */
+const AUTOMATIC_ANSWERS = new Set(["AutoResponder", "Subscribe", "Unsubscribe", "AddressChange"]);
 
 /**
  * A bounce or complaint marks our message failed with a readable reason (and tells the inbox through the outbox);
@@ -36,14 +39,14 @@ async function applyDeliveryEvent(tx: Tx, ev: StoredInboundEvent): Promise<"proc
     await tx.update(schema.messages).set({ meta: sql`${schema.messages.meta} || ${JSON.stringify({ delivered_at: p.DeliveredAt ?? new Date().toISOString() })}::jsonb` }).where(eq(schema.messages.id, m.id));
     return "processed";
   }
+  if (p.RecordType === "Bounce" && AUTOMATIC_ANSWERS.has(p.Type ?? "")) return "ignored";
   const reason = p.RecordType === "SpamComplaint"
     ? "The recipient marked this email as spam; their address no longer receives email from this workspace."
     : `The email bounced${p.Type ? ` (${p.Type})` : ""}${p.Description ? `: ${p.Description}` : "."}`;
-  await tx.update(schema.messages).set({
-    deliveryState: "failed",
-    meta: sql`${schema.messages.meta} || ${JSON.stringify({ delivery_error: reason.slice(0, 500), ...(p.RecordType === "SpamComplaint" ? { spam_complaint: true } : { bounce: { type: p.Type ?? null, inactive: p.Inactive ?? null } }) })}::jsonb`,
-  }).where(eq(schema.messages.id, m.id));
-  await tx.insert(schema.outbox).values({ workspaceId: ev.workspaceId, type: "message.delivery_failed", payload: { message_id: m.id, issue_id: m.issueId, reason: p.RecordType } });
+  await failDelivery(tx, ev.workspaceId, m.id, {
+    reason, from: ["pending", "sent"], event: { reason: p.RecordType },
+    meta: p.RecordType === "SpamComplaint" ? { spam_complaint: true } : { bounce: { type: p.Type ?? null, inactive: p.Inactive ?? null } },
+  });
   return "processed";
 }
 

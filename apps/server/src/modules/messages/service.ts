@@ -4,6 +4,7 @@ import { schema, withWorkspace, type ChannelKind, type Db, type Tx } from "@tick
 import type { MemberContext } from "../../http/auth.ts";
 import { resolveIssueRef } from "../issues/service.ts";
 import { applyMessageToIssue, issueKey, lockCurrentIssue } from "../issues/domain.ts";
+import { failDelivery, lockMessageAndIssue } from "../issues/undelivered.ts";
 import { QUEUE_RETRY_LIMIT } from "../../jobs/queue.ts";
 import { PermanentDeliveryError, type DeliveryRegistry } from "./delivery.ts";
 
@@ -103,10 +104,16 @@ export function createMessagesService(db: Db, channels: DeliveryRegistry) {
       });
     },
 
-    /** Re-queues a failed public message (FR-2.4: failures visible with retry). */
+    /**
+     * Re-queues a failed public message (FR-2.4: failures visible with retry). It counts as the team's reply again, from
+     * now (ADR-057); what is known about the earlier attempt is dropped, so a late report about it changes nothing.
+     */
     async retry(ctx: MemberContext, messageId: string): Promise<MessageDto> {
       return withWorkspace(db, ctx, async (tx) => {
-        const [m] = await tx.update(schema.messages).set({ deliveryState: "pending" })
+        const now = new Date();
+        const issue = (await lockMessageAndIssue(tx, messageId))?.issue;
+        const [m] = await tx.update(schema.messages).set({ deliveryState: "pending", providerMessageId: null,
+          meta: sql`(${schema.messages.meta} - ARRAY['delivery_error', 'bounce', 'spam_complaint', 'delivered_at']) || ${JSON.stringify({ retried_at: now.toISOString() })}::jsonb` })
           .where(and(eq(schema.messages.id, messageId), eq(schema.messages.deliveryState, "failed"), eq(schema.messages.visibility, "public")))
           .returning();
         if (!m) {
@@ -114,6 +121,7 @@ export function createMessagesService(db: Db, channels: DeliveryRegistry) {
           if (!exists) throw new AppError("not_found", "Message not found");
           throw new AppError("conflict", "Only failed messages can be retried");
         }
+        if (issue) await applyMessageToIssue(tx, ctx.workspaceId, issue.id, "team_public", m.id, now);
         await tx.insert(schema.outbox).values({ workspaceId: ctx.workspaceId, type: "message.retry_requested", payload: { message_id: m.id, issue_id: m.issueId, visibility: "public", deliver: true } });
         return toDto(tx, m);
       });
@@ -162,11 +170,7 @@ export async function deliverPendingMessage(
     log(`delivery of ${job.messageId} failed${permanent ? " permanently" : ` after ${job.retryCount + 1} attempts`}`, err);
     // The reason shown to the agent: the adapter's own wording for permanent failures, a generic one otherwise.
     const reason = permanent ? err.message.slice(0, 500) : "The channel did not accept the message after several attempts.";
-    await withWorkspace(db, { workspaceId: job.workspaceId }, async (tx) => {
-      await tx.update(schema.messages).set({ deliveryState: "failed", meta: sql`${schema.messages.meta} || ${JSON.stringify({ delivery_error: reason })}::jsonb` })
-        .where(and(eq(schema.messages.id, loaded.m.id), eq(schema.messages.deliveryState, "pending")));
-      await tx.insert(schema.outbox).values({ workspaceId: job.workspaceId, type: "message.delivery_failed", payload: { message_id: loaded.m.id, issue_id: loaded.m.issueId } });
-    });
+    await withWorkspace(db, { workspaceId: job.workspaceId }, (tx) => failDelivery(tx, job.workspaceId, loaded.m.id, { reason, from: ["pending"] }));
     return "failed";
   }
 }
