@@ -15,7 +15,8 @@ describe("redactSecrets", () => {
   });
 
   it("removes private keys, also cut-off ones", () => {
-    const begin = `${dashes}BEGIN RSA PRIVATE KEY${dashes}`; const end = `${dashes}END RSA PRIVATE KEY${dashes}`;
+    const line = (edge: string) => `${dashes}${edge} RSA PRIVATE KEY${dashes}`;
+    const begin = line("BEGIN"); const end = line("END");
     expect(redactSecrets(`a\n${begin}\n${x(60)}\n${end}\nb`)).toBe("a\n[removed: private key]\nb");
     expect(redactSecrets(`a\n${begin}\n${x(60)}`)).toBe("a\n[removed: private key]");
   });
