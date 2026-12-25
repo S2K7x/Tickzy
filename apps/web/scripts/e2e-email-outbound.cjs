@@ -15,19 +15,31 @@ const USER = "postmark-inbound", PASS = "e2e-webhook-password-0123456789";
 const basic = `Basic ${Buffer.from(`${USER}:${PASS}`).toString("base64")}`;
 
 // Fake Postmark: system mail is appended to the server log in the console transport's shape (so sign-in works);
-// a recipient at gone@ is "inactive" (HTTP 422, ErrorCode 406) like a real suppressed address.
+// a recipient on its suppression list is "inactive" (HTTP 422, ErrorCode 406) like a real suppressed address.
 const sent = [];
 let n = 0;
 const RUN = Date.now().toString(36); // Postmark ids are unique; keep the fake's unique across runs too
+const blocked = new Map([["gone@globex-e2e.com", "HardBounce"], ["spam@globex-e2e.com", "SpamComplaint"]]); // Postmark's suppression list
 const fake = http.createServer((req, res) => {
   let raw = "";
   req.on("data", (c) => (raw += c));
   req.on("end", () => {
     const body = JSON.parse(raw || "{}");
+    const json = (status, j) => { res.writeHead(status, { "content-type": "application/json" }); res.end(JSON.stringify(j)); };
+    const url = new URL(req.url, "http://x");
+    if (url.pathname.endsWith("/suppressions/dump")) {
+      const a = url.searchParams.get("EmailAddress");
+      return json(200, { Suppressions: blocked.has(a) ? [{ EmailAddress: a, SuppressionReason: blocked.get(a), Origin: "Recipient" }] : [] });
+    }
+    if (url.pathname.endsWith("/suppressions/delete")) {
+      const a = body.Suppressions[0].EmailAddress;
+      blocked.delete(a);
+      return json(200, { Suppressions: [{ EmailAddress: a, Status: "Deleted", Message: null }] });
+    }
     sent.push({ token: req.headers["x-postmark-server-token"], body });
     if (body.Tag === "system") fs.appendFileSync(logPath, `\n[fake-postmark] to=${body.To} ${body.TextBody}\n`);
-    res.writeHead(body.To.startsWith("gone@") ? 422 : 200, { "content-type": "application/json" });
-    res.end(JSON.stringify(body.To.startsWith("gone@")
+    res.writeHead(blocked.has(body.To) ? 422 : 200, { "content-type": "application/json" });
+    res.end(JSON.stringify(blocked.has(body.To)
       ? { ErrorCode: 406, Message: "You tried to send to recipient(s) that have been marked as inactive." }
       : { To: body.To, SubmittedAt: new Date().toISOString(), MessageID: `pm-e2e-out-${RUN}-${++n}`, ErrorCode: 0, Message: "OK" }));
   });
@@ -80,7 +92,7 @@ const until = async (fn, label, ms = 15000) => {
   await tl.getByText("Our nightly export fails after 30s.").waitFor({ timeout: 10000 });
   check(await page.getByText(/Sent to the customer's conversation\./).isVisible(), "composer says the reply is sent to the customer");
   await page.getByLabel("Reply to the customer").fill("We are looking into it");
-  await page.getByRole("button", { name: "Send" }).click();
+  await page.getByRole("button", { name: "Send", exact: true }).click();
   const out = await until(() => sent.find((s) => s.body.Tag === "reply" && s.body.TextBody === "We are looking into it"), "outbound reply at Postmark");
   const hdr = Object.fromEntries(out.body.Headers.map((h) => [h.Name, h.Value]));
   check(out.body.To === "hank@globex-e2e.com" && out.body.Subject === "Re: CSV export times out", `reply addressed to the customer with "Re:" subject (${out.body.To}, ${out.body.Subject})`);
@@ -101,7 +113,7 @@ const until = async (fn, label, ms = 15000) => {
 
   // A later reply bounces: Postmark's Bounce webhook marks it Not delivered with the reason.
   await page.getByLabel("Reply to the customer").fill("ETA is Friday");
-  await page.getByRole("button", { name: "Send" }).click();
+  await page.getByRole("button", { name: "Send", exact: true }).click();
   const second = await until(() => sent.find((s) => s.body.TextBody === "ETA is Friday"), "second reply at Postmark");
   await until(async () => (await timelineMsg("ETA is Friday"))?.delivery_state === "sent", "second reply sent");
   const pmId = `pm-e2e-out-${RUN}-${n}`;
@@ -119,9 +131,9 @@ const until = async (fn, label, ms = 15000) => {
   await page.screenshot({ path: path.join(shots, "email-outbound-1440.png") });
 
   // An out-of-office answer reported as a "bounce" is not a lost reply; sending the bounced one again hands the turn over.
-  const bouncedId = (await timelineMsg("ETA is Friday")).id;
-  const again = await api("POST", `/v1/messages/${bouncedId}/retry`, {});
-  check(again.status === 200 && (await api("GET", `/v1/issues/${issue.key}`)).json.status.category === "waiting_on_customer", "sent again: the customer's turn");
+  await tl.getByRole("button", { name: "Send again" }).click();
+  await until(async () => (await api("GET", `/v1/issues/${issue.key}`)).json.status.category === "waiting_on_customer", "turn after sending again");
+  check(true, "Send again button: sent again, the customer's turn");
   await until(async () => (await timelineMsg("ETA is Friday"))?.delivery_state === "sent", "retried reply sent");
   await webhook({ RecordType: "Bounce", MessageID: `pm-e2e-out-${RUN}-${n}`, Type: "AutoResponder", TypeCode: 64, Email: "hank@globex-e2e.com" }, { "x-pm-webhook-trace-id": `trace-ooo-${stamp}` });
   await page.waitForTimeout(2000);
@@ -134,7 +146,7 @@ const until = async (fn, label, ms = 15000) => {
   const gone = await until(async () => (await api("GET", "/v1/issues?status=triage,waiting_on_us,waiting_on_customer,blocked")).json.data.find((i) => i.title === "Old address"), "gone issue");
   await page.goto(`${BASE}/inbox?issue=${gone.key}`);
   await page.getByLabel("Reply to the customer").fill("Hello?");
-  await page.getByRole("button", { name: "Send" }).click();
+  await page.getByRole("button", { name: "Send", exact: true }).click();
   await tl.getByText(/recipient's address is inactive/).waitFor({ timeout: 15000 });
   check(sent.filter((s) => s.body.To === "gone@globex-e2e.com").length === 1, "inactive recipient: one attempt, no retries, reason shown");
   const goneNow = (await api("GET", `/v1/issues/${gone.key}`)).json;
@@ -147,6 +159,35 @@ const until = async (fn, label, ms = 15000) => {
   await page.waitForTimeout(300);
   check(await noOverflow(page), "390px: no overflow with delivery errors");
   await page.screenshot({ path: path.join(shots, "email-outbound-390.png") });
+
+  // T-303b-2b: an admin unblocks the address on the reply, then sends it again; a complaint cannot be lifted.
+  await tl.getByText(/stopped sending to gone@globex-e2e\.com/).waitFor();
+  await tl.getByRole("button", { name: "Unblock address" }).click();
+  await tl.getByText("The address is no longer blocked. You can send the reply again.").waitFor({ timeout: 15000 });
+  check(!blocked.has("gone@globex-e2e.com") && !(await tl.getByRole("button", { name: "Unblock address" }).count()), "390px: Unblock address removes the block at Postmark");
+  check(sent.filter((s) => s.body.To === "gone@globex-e2e.com").length === 1, "unblocking sends nothing by itself");
+  await tl.getByRole("button", { name: "Send again" }).click();
+  await until(() => sent.filter((s) => s.body.To === "gone@globex-e2e.com").length === 2, "second attempt at Postmark");
+  await tl.getByText("Not delivered", { exact: true }).waitFor({ state: "hidden", timeout: 15000 });
+  await until(async () => (await api("GET", `/v1/issues/${gone.key}`)).json.status.category === "waiting_on_customer", "gone issue answered");
+  check(true, "Send again after unblocking: delivered, the customer's turn (live)");
+  const log = (await api("GET", "/v1/audit-log?action=email_recipient.unblocked")).json.data;
+  check(log.length === 1 && !JSON.stringify(log).includes("gone@"), "unblocking is audited, without the address");
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.emulateMedia({ colorScheme: "light" });
+  await webhook(inbound(address, { FromFull: { Email: "spam@globex-e2e.com", Name: "Sam" }, Subject: "Complained before" }));
+  const spam = await until(async () => (await api("GET", "/v1/issues?status=triage,waiting_on_us,waiting_on_customer,blocked")).json.data.find((i) => i.title === "Complained before"), "spam issue");
+  await page.goto(`${BASE}/inbox?issue=${spam.key}`);
+  await page.getByLabel("Reply to the customer").fill("Hello Sam");
+  await page.getByRole("button", { name: "Send", exact: true }).click();
+  await tl.getByRole("button", { name: "Unblock address" }).click({ timeout: 15000 });
+  await tl.getByRole("alert").getByText(/cannot be unblocked/).waitFor({ timeout: 15000 });
+  check(blocked.has("spam@globex-e2e.com"), "a spam complaint is not lifted; the reason to look elsewhere is shown");
+  await axeCheck(page, "blocked address with refusal (light)");
+  await page.emulateMedia({ colorScheme: "dark" });
+  await axeCheck(page, "blocked address with refusal (dark)");
+  await page.screenshot({ path: path.join(shots, "email-blocked-1440.png") });
 
   await browser.close();
   fake.close();

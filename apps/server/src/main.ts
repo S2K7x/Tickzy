@@ -61,6 +61,7 @@ const app = await buildApp({
   config, database, email: emailTransport, channels, ingest, files: fileStore, slackApi,
   // Custom sending domains need the account token and outbound email (replies) to be useful.
   postmarkAccount: postmark && config.POSTMARK_ACCOUNT_TOKEN ? createPostmarkAccountClient({ accountToken: config.POSTMARK_ACCOUNT_TOKEN, baseUrl: config.POSTMARK_API_URL }) : null,
+  suppressions: postmark,
   surfaces: { api: roleArg === "api" || roleArg === "all", ingest: roleArg === "ingest" || roleArg === "all" },
 });
 // ADR-028: without the tickzy_system role, search stays correct but scans instead of using its index.

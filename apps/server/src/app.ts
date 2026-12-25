@@ -27,6 +27,7 @@ import { taxonomyRoutes } from "./modules/taxonomy/routes.ts";
 import { slaRoutes } from "./modules/sla/routes.ts";
 import { teamsRoutes } from "./modules/teams/routes.ts";
 import { ingestRoutes } from "./modules/ingest/routes.ts";
+import type { SuppressionClient } from "./lib/postmark.ts";
 import { emailRoutes } from "./modules/email/routes.ts";
 import { createIngestRegistry, type IngestRegistry } from "./modules/ingest/channel.ts";
 import type { ObjectStore } from "./lib/storage.ts";
@@ -63,6 +64,8 @@ export interface AppDeps {
   slackApi?: SlackApi | null;
   /** Postmark account API for custom sending domains (ADR-037); null → the feature is unavailable. */
   postmarkAccount?: PostmarkAccountClient | null;
+  /** Unblocking recipients at Postmark (ADR-058); null → the feature is unavailable. */
+  suppressions?: SuppressionClient | null;
   /** Attachment object storage (ADR-036); null → files are recorded as not stored. */
   files?: ObjectStore | null;
   /** Which surfaces this process serves (process roles, architecture §3). Default: both. */
@@ -72,7 +75,7 @@ export interface AppDeps {
   now?: () => number;
 }
 
-export async function buildApp({ config, database, email, rateLimitStore = new MemoryRateLimitStore(), now, channels = createDeliveryRegistry(), ingest = createIngestRegistry(), files = null, postmarkAccount = null, slackApi, surfaces = {}, realtimeSweepMs }: AppDeps): Promise<FastifyInstance> {
+export async function buildApp({ config, database, email, rateLimitStore = new MemoryRateLimitStore(), now, channels = createDeliveryRegistry(), ingest = createIngestRegistry(), files = null, postmarkAccount = null, suppressions = null, slackApi, surfaces = {}, realtimeSweepMs }: AppDeps): Promise<FastifyInstance> {
   const serveApi = surfaces.api ?? true;
   const serveIngest = surfaces.ingest ?? true;
   const app = Fastify({
@@ -164,7 +167,7 @@ export async function buildApp({ config, database, email, rateLimitStore = new M
   await app.register(viewRoutes(database.db));
   await app.register(notificationRoutes(database.db));
   await app.register(analyticsRoutes(database.db));
-  await app.register(emailRoutes(database.db, { inboundDomain: config.INBOUND_EMAIL_DOMAIN, postmarkAccount, operatorDomains: [config.INBOUND_EMAIL_DOMAIN, config.EMAIL_FROM_ADDRESS?.split("@")[1]].filter((d): d is string => !!d) }));
+  await app.register(emailRoutes(database.db, { inboundDomain: config.INBOUND_EMAIL_DOMAIN, postmarkAccount, suppressions, operatorDomains: [config.INBOUND_EMAIL_DOMAIN, config.EMAIL_FROM_ADDRESS?.split("@")[1]].filter((d): d is string => !!d) }));
   const realtime = realtimeGateway({
     db: database.db, pool: database.pool, sessions: auth, allowedOrigins: allowedOrigins(config),
     log: (msg, err) => app.log.error({ err }, msg), ...(realtimeSweepMs ? { sweepMs: realtimeSweepMs } : {}),

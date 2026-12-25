@@ -94,7 +94,7 @@ _Built (T-406a): **Performance** section below the design-v2 KPI strip — heade
 - **Queue pane:** view tabs with counts; filter (status, priority, channel, account, tier, assignee, team, label, product area, SLA state); sort (SLA due default, newest, oldest, priority); row = priority dot, account, SLA pill, title, 2-line preview, channel badge, status chip, time; unread bold; multi-select with bulk bar (assign, status, label, merge). Virtualised; keyset pagination.
 - **Conversation pane:** header (key, channel/location, title inline-editable, viewers, actions: snooze, link problem, merge, resolve); timeline of MessageBubbles and system/AI events (collapsible); tabs **Conversation | Internal threads | AI log | Linked** (Pylon tabs + Thena AI log); AI suggestion card above composer; composer with Reply/Internal note modes, "replies in #channel as <you>" hint, snippets, attachments, AI rewrite, send ⌘↵.
 - **Details pane:** account card (tier, ARR, owner, open issues, plan/region from context cards), SLA timers with bars, properties (status, priority, assignee, team, product area with AI badge, labels, custom fields), engineering links (create/link Linear/Jira; status), similar issues, requester & participants.
-- States: no selection (keyboard hint), loading, delivery failed (inline retry), conversation locked/closed, AI disabled.
+- States: no selection (keyboard hint), loading, delivery failed (inline retry: "Send again", and for a blocked email address "Unblock address" for admins — built, T-303b-2b), conversation locked/closed, AI disabled.
 
 ### S3 Issue full page (`/issues/:key`)
 Same as panes 2+3 at full width; shareable URL; print view.

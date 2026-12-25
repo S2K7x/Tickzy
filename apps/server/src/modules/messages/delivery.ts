@@ -36,9 +36,12 @@ export interface ChannelAdapter {
 
 /** A failure retrying cannot fix: the message is marked failed at once, with this (user-facing) reason. */
 export class PermanentDeliveryError extends Error {
-  constructor(message: string) {
+  /** Facts about the refusal, added to the message's `meta` (email: the blocked address, ADR-058). */
+  readonly meta: Record<string, unknown> | undefined;
+  constructor(message: string, meta?: Record<string, unknown>) {
     super(message);
     this.name = "PermanentDeliveryError";
+    this.meta = meta;
   }
 }
 

@@ -113,7 +113,7 @@ export function createMessagesService(db: Db, channels: DeliveryRegistry) {
         const now = new Date();
         const issue = (await lockMessageAndIssue(tx, messageId))?.issue;
         const [m] = await tx.update(schema.messages).set({ deliveryState: "pending", providerMessageId: null,
-          meta: sql`(${schema.messages.meta} - ARRAY['delivery_error', 'bounce', 'spam_complaint', 'delivered_at']) || ${JSON.stringify({ retried_at: now.toISOString() })}::jsonb` })
+          meta: sql`(${schema.messages.meta} - ARRAY['delivery_error', 'bounce', 'spam_complaint', 'delivered_at', 'blocked_recipient', 'recipient_unblocked_at']) || ${JSON.stringify({ retried_at: now.toISOString() })}::jsonb` })
           .where(and(eq(schema.messages.id, messageId), eq(schema.messages.deliveryState, "failed"), eq(schema.messages.visibility, "public")))
           .returning();
         if (!m) {
@@ -121,6 +121,9 @@ export function createMessagesService(db: Db, channels: DeliveryRegistry) {
           if (!exists) throw new AppError("not_found", "Message not found");
           throw new AppError("conflict", "Only failed messages can be retried");
         }
+        const [c] = await tx.select({ kind: schema.conversations.channelKind }).from(schema.conversations).where(eq(schema.conversations.id, m.conversationId));
+        // Nothing would ever send it: it would stay "Sending…" and count as answered.
+        if (!c || !channels.adapterFor(c.kind)) throw new AppError("conflict", "Replies cannot be sent on this channel right now.");
         if (issue) await applyMessageToIssue(tx, ctx.workspaceId, issue.id, "team_public", m.id, now);
         await tx.insert(schema.outbox).values({ workspaceId: ctx.workspaceId, type: "message.retry_requested", payload: { message_id: m.id, issue_id: m.issueId, visibility: "public", deliver: true } });
         return toDto(tx, m);
@@ -170,7 +173,7 @@ export async function deliverPendingMessage(
     log(`delivery of ${job.messageId} failed${permanent ? " permanently" : ` after ${job.retryCount + 1} attempts`}`, err);
     // The reason shown to the agent: the adapter's own wording for permanent failures, a generic one otherwise.
     const reason = permanent ? err.message.slice(0, 500) : "The channel did not accept the message after several attempts.";
-    await withWorkspace(db, { workspaceId: job.workspaceId }, (tx) => failDelivery(tx, job.workspaceId, loaded.m.id, { reason, from: ["pending"] }));
+    await withWorkspace(db, { workspaceId: job.workspaceId }, (tx) => failDelivery(tx, job.workspaceId, loaded.m.id, { reason, from: ["pending"], ...(permanent && err.meta ? { meta: err.meta } : {}) }));
     return "failed";
   }
 }

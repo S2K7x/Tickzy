@@ -45,7 +45,7 @@ async function applyDeliveryEvent(tx: Tx, ev: StoredInboundEvent): Promise<"proc
     : `The email bounced${p.Type ? ` (${p.Type})` : ""}${p.Description ? `: ${p.Description}` : "."}`;
   await failDelivery(tx, ev.workspaceId, m.id, {
     reason, from: ["pending", "sent"], event: { reason: p.RecordType },
-    meta: p.RecordType === "SpamComplaint" ? { spam_complaint: true } : { bounce: { type: p.Type ?? null, inactive: p.Inactive ?? null } },
+    meta: p.RecordType === "SpamComplaint" ? { spam_complaint: true } : { bounce: { type: p.Type ?? null, inactive: p.Inactive ?? null }, ...(p.Inactive && p.Email ? { blocked_recipient: p.Email.trim().toLowerCase().slice(0, 320) } : {}) },
   });
   return "processed";
 }

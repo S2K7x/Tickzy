@@ -5,6 +5,8 @@ import type { Db } from "@tickzy/db";
 import { requireMember, WorkspaceHeader } from "../../http/auth.ts";
 import { createEmailAddressService } from "./service.ts";
 import { createSendingDomainService } from "./sending-domain.ts";
+import { createRecipientService } from "./recipients.ts";
+import type { SuppressionClient } from "../../lib/postmark.ts";
 import type { PostmarkAccountClient } from "../../lib/postmark-account.ts";
 
 const SendingDomain = z.object({
@@ -21,9 +23,10 @@ const Address = z.object({
 });
 
 /** Forwarding addresses for inbound email (T-302a). Admins only (channels:manage). */
-export function emailRoutes(db: Db, opts: { inboundDomain: string | undefined; postmarkAccount?: PostmarkAccountClient | null; operatorDomains?: string[] }) {
+export function emailRoutes(db: Db, opts: { inboundDomain: string | undefined; postmarkAccount?: PostmarkAccountClient | null; suppressions?: SuppressionClient | null; operatorDomains?: string[] }) {
   const service = createEmailAddressService(db, opts.inboundDomain);
   const domains = createSendingDomainService(db, { client: opts.postmarkAccount ?? null, operatorDomains: opts.operatorDomains ?? [] });
+  const recipients = createRecipientService(db, opts.suppressions ?? null);
   return async function routes(app: FastifyInstance): Promise<void> {
     const r = app.withTypeProvider<ZodTypeProvider>();
     r.get("/v1/channels/email/addresses", {
@@ -41,6 +44,12 @@ export function emailRoutes(db: Db, opts: { inboundDomain: string | undefined; p
           .strict().refine((b) => Object.keys(b).length > 0, "empty patch"),
         response: { 200: Address } },
     }, async (req) => service.update(await requireMember(db, req, "channels:manage"), req.params.id, req.body));
+
+    // Blocked recipients (T-303b-2b, ADR-058): only through a reply of this workspace that the provider refused.
+    r.post("/v1/messages/:id/unblock-recipient", {
+      schema: { tags: ["channels"], summary: "Ask the email provider to send to this undelivered reply's address again (it stopped after a bounce)", headers: WorkspaceHeader,
+        params: z.object({ id: z.string().max(64) }), response: { 200: z.object({ message_id: z.string(), unblocked: z.literal(true) }) } },
+    }, async (req) => recipients.unblock(await requireMember(db, req, "channels:manage"), req.params.id));
 
     // Custom sending domain (T-303b-1, ADR-037).
     r.get("/v1/channels/email/sending-domain", {

@@ -27,5 +27,6 @@ export async function resetTestDatabase(ownerUrl = testOwnerUrl()): Promise<{ ap
   await migrate(ownerUrl);
   await owner.query(`ALTER ROLE tickzy_app PASSWORD '${TEST_APP_PASSWORD}'`);
   const appUrl = appUrlFrom(ownerUrl);
-  return { app: createDatabase(appUrl, { max: 4 }), owner, appUrl };
+  // As in production: every app holds one connection for LISTEN, and a pool with one left would run "concurrent" requests in turn.
+  return { app: createDatabase(appUrl, { max: 10 }), owner, appUrl };
 }

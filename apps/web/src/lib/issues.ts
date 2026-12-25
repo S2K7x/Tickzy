@@ -48,6 +48,8 @@ export interface MessageMeta {
   attachments?: { name: string; type: string; size: number; inline: boolean }[]; attachments_imported?: boolean;
   /** Outbound (T-303a): why the channel did not deliver the reply; when the receiving mail server accepted it. */
   delivery_error?: string; delivered_at?: string;
+  /** The email provider sends nothing to this address until an admin unblocks it (ADR-058). */
+  blocked_recipient?: string; recipient_unblocked_at?: string;
   /** The customer reported the email as spam: it did arrive. */
   spam_complaint?: boolean;
   /** Remote images removed from a formatted email (tracking / IP leak, ADR-035). */
@@ -233,6 +235,15 @@ export function usePostMessage(ws: string | null, ref: string) {
   return useMutation({
     mutationFn: (m: { body: string; visibility: "public" | "internal"; conversation_id?: string }) => api(`/v1/issues/${encodeURIComponent(ref)}/messages`, { method: "POST", body: m, workspaceId: ws }),
     onSuccess: () => qc.invalidateQueries({ queryKey: issuesKey(ws) }),
+  });
+}
+
+/** Sends a failed reply again (FR-2.4), or has the email provider unblock its address (admins, ADR-058). */
+export function useFailedReply(ws: string | null, messageId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (action: "retry" | "unblock-recipient") => api(`/v1/messages/${encodeURIComponent(messageId)}/${action}`, { method: "POST", workspaceId: ws }),
+    onSettled: () => qc.invalidateQueries({ queryKey: issuesKey(ws) }),
   });
 }
 

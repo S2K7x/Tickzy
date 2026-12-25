@@ -4,7 +4,7 @@ import { PRIORITIES, STATUS_CATEGORIES, canTransition, type Priority, type Statu
 import { useCurrentWorkspace, useSession } from "../lib/session.ts";
 import { assignable, useMembers } from "../lib/members.ts";
 import {
-  DEFAULT_SORT, describeEvent, PRIORITY_LABEL, relativeTime, SORTS, STATUS_LABEL, useIssue, useIssueList, useIssueStats, usePostMessage, useTimeline, useUpdateIssue, viewCount, VIEWS,
+  DEFAULT_SORT, describeEvent, PRIORITY_LABEL, relativeTime, SORTS, STATUS_LABEL, useIssue, useIssueList, useIssueStats, usePostMessage, useTimeline, useFailedReply, useUpdateIssue, viewCount, VIEWS,
   CHANNEL_LABEL, hasSeveralThreads, isProviderChannel, replyTargets, useDeliverableChannels, type Issue, type MessageMeta, type SortId, type TimelineItem, type ViewId,
 } from "../lib/issues.ts";
 import { Avatar, ChannelBadge, PriorityDot, StatusChip } from "../components/issue-ui.tsx";
@@ -295,7 +295,7 @@ function IssueView({ ws, issueRef, onBack, composerRef, resolveRef }: {
         {/* Focusable: a long timeline scrolls here and keyboard users must be able to scroll it (WCAG 2.1.1). */}
         <ol aria-label="Timeline" tabIndex={0} className="m-0 flex min-h-0 flex-1 list-none flex-col gap-3 overflow-y-auto px-4 py-4 outline-none focus-visible:ring-2 focus-visible:ring-primary md:px-6">
           {timeline.isPending && <li role="status" className="text-sm text-muted">Loading conversation…</li>}
-          {timeline.data?.data.map((item) => <TimelineRow key={`${item.kind}-${item.id}`} item={item} memberName={memberName} undeliverable={undeliverable} />)}
+          {timeline.data?.data.map((item) => <TimelineRow key={`${item.kind}-${item.id}`} item={item} memberName={memberName} undeliverable={undeliverable} ws={ws} role={current?.role as Role | undefined} />)}
           {timeline.data?.truncated && <li className="text-xs text-muted">Older activity is not shown.</li>}
         </ol>
         {splitting && <SplitIssueDialog ws={ws} issue={i} onClose={() => setSplitting(false)} />}
@@ -329,7 +329,7 @@ function PresenceNote({ viewers }: { viewers: Viewer[] }) {
   );
 }
 
-function TimelineRow({ item, memberName, undeliverable }: { item: TimelineItem; memberName: (id: string) => string | null; undeliverable: boolean }) {
+function TimelineRow({ item, memberName, undeliverable, ws, role }: { item: TimelineItem; memberName: (id: string) => string | null; undeliverable: boolean; ws: string | null; role: Role | undefined }) {
   if (item.kind === "event") {
     return (
       <li className="flex items-center gap-2 text-[12px] text-muted">
@@ -372,7 +372,35 @@ function TimelineRow({ item, memberName, undeliverable }: { item: TimelineItem; 
       {m.delivery_state === "failed" && m.meta?.delivery_error && (
         <p className="max-w-[85%] text-right text-[12px] text-danger">{m.meta.delivery_error}{m.meta.spam_complaint ? "" : " The customer did not receive this reply."}</p>
       )}
+      {/* A reply marked as spam did arrive; an erased one has no text left to send. */}
+      {m.delivery_state === "failed" && !internal && !undeliverable && !m.meta?.spam_complaint && !m.meta?.erased && !!role && can(role, "issues:reply") && (
+        <FailedReplyActions ws={ws} id={item.id} meta={m.meta ?? {}} admin={can(role, "channels:manage")} />
+      )}
     </li>
+  );
+}
+
+/** What to do about a reply that did not arrive: send it again; for a blocked address, unblock it first (admins). */
+function FailedReplyActions({ ws, id, meta, admin }: { ws: string | null; id: string; meta: MessageMeta; admin: boolean }) {
+  const action = useFailedReply(ws, id);
+  const blocked = meta.blocked_recipient;
+  const running = action.isPending ? action.variables : null;
+  return (
+    <div className="flex max-w-[85%] flex-col items-end gap-1.5 text-right text-[12px] text-muted">
+      {blocked && (
+        <p className="m-0 [overflow-wrap:anywhere]">
+          Our email provider stopped sending to {blocked}. {admin ? "If the address works again, unblock it, then send the reply again." : "If the address works again, an admin can unblock it."}
+        </p>
+      )}
+      {!blocked && meta.recipient_unblocked_at && <p role="status" className="m-0">The address is no longer blocked. You can send the reply again.</p>}
+      <div className="flex flex-wrap justify-end gap-2">
+        {blocked && admin && (
+          <button type="button" disabled={action.isPending} onClick={() => action.mutate("unblock-recipient")} className={`${btn.secondary} ${btn.sm}`}>{running === "unblock-recipient" ? "Unblocking…" : "Unblock address"}</button>
+        )}
+        <button type="button" disabled={action.isPending} onClick={() => action.mutate("retry")} className={`${btn.secondary} ${btn.sm}`}>{running === "retry" ? "Sending…" : "Send again"}</button>
+      </div>
+      {action.isError && <p role="alert" className="m-0 text-danger">{errorMessage(action.error)}</p>}
+    </div>
   );
 }
 

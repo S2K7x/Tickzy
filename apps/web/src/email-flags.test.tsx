@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import axe from "axe-core";
 import { mockApi, renderAt, SIGNED_IN } from "./test-utils.tsx";
 
@@ -109,5 +109,74 @@ describe("inbound email flags", () => {
     expect(spam.textContent).not.toMatch(/did not receive|Not delivered/);
     const ok = items.find((li) => li.textContent?.includes("Delivered reply"))!;
     expect(within(ok).queryByText(/Not delivered|Sending|Not sent/)).toBeNull();
+  });
+
+  describe("a reply that did not arrive (T-303b-2b)", () => {
+    const out = (id: string, text: string, meta: Record<string, unknown>) => ({ kind: "message", id, created_at: "2026-11-27T09:05:00Z",
+      message: { id, visibility: "public", direction: "out", author: { type: "member", id: "usr_1", name: "Maya" }, body: { text, ast: null }, source: "ui", delivery_state: "failed", edited_at: null, meta } });
+    const BLOCKED = out("msg_b", "Blocked reply", { delivery_error: "The recipient's address is inactive.", blocked_recipient: "hank@globex.com" });
+    const show = async (role: "admin" | "agent" | "viewer", items: unknown[], extra: Record<string, unknown> = {}) => {
+      const calls = mockApi({
+        "GET /v1/auth/session": { status: 200, body: { ...SIGNED_IN, workspaces: [{ ...SIGNED_IN.workspaces[0]!, role }] } },
+        "GET /v1/issues?status=triage,waiting_on_us,waiting_on_customer,blocked&sort=sla&limit=50": { status: 200, body: { data: [ISSUE], next_cursor: null } },
+        "GET /v1/issues/ACME-9": { status: 200, body: ISSUE },
+        "GET /v1/issues/ACME-9/timeline": () => ({ status: 200, body: { truncated: false, data: items } }),
+        "GET /v1/channels/delivery": { status: 200, body: { deliverable: ["email"] } },
+        "GET /v1/members": { status: 200, body: { data: [] } },
+        "GET /v1/labels": { status: 200, body: { data: [] } },
+        "GET /v1/teams": { status: 200, body: { data: [] } },
+        "GET /v1/views": { status: 200, body: { data: [] } },
+        ...extra,
+      } as never);
+      await renderAt("/inbox?issue=ACME-9");
+      const timeline = await screen.findByRole("list", { name: "Timeline" });
+      await waitFor(() => expect(within(timeline).getAllByRole("listitem").length).toBe(items.length));
+      return { calls, timeline };
+    };
+
+    it("an agent sends it again; what already arrived or was erased offers nothing", async () => {
+      const { calls, timeline } = await show("agent", [
+        out("msg_a", "Lost reply", { delivery_error: "The email bounced." }),
+        out("msg_s", "Unwanted", { spam_complaint: true, delivery_error: "Marked as spam." }),
+        out("msg_e", "", { erased: "slack_disconnected", delivery_error: "x" }),
+      ], { "POST /v1/messages/msg_a/retry": { status: 200, body: {} } });
+      const buttons = await within(timeline).findAllByRole("button", { name: "Send again" });
+      expect(buttons).toHaveLength(1);
+      fireEvent.click(buttons[0]!);
+      await waitFor(() => expect(calls.some((c) => c.method === "POST" && c.url === "/v1/messages/msg_a/retry")).toBe(true));
+      await waitFor(() => expect(calls.filter((c) => c.url.endsWith("/timeline")).length).toBeGreaterThan(1));
+    });
+
+    it("an admin unblocks the address, then is told it can be sent again; a refusal is shown", async () => {
+      const items: unknown[] = [BLOCKED];
+      let refuse = true;
+      const { calls, timeline } = await show("admin", items, {
+        "POST /v1/messages/msg_b/unblock-recipient": () => {
+          if (refuse) return { status: 409, body: { error: { code: "conflict", message: "This address cannot be unblocked.", request_id: "r" } } };
+          items[0] = out("msg_b", "Blocked reply", { delivery_error: "The recipient's address is inactive.", recipient_unblocked_at: "2026-12-25T10:00:00Z" });
+          return { status: 200, body: { message_id: "msg_b", unblocked: true } };
+        },
+      });
+      expect(await within(timeline).findByText(/stopped sending to hank@globex\.com\. If the address works again, unblock it/)).toBeTruthy();
+      fireEvent.click(within(timeline).getByRole("button", { name: "Unblock address" }));
+      expect((await within(timeline).findByRole("alert")).textContent).toBe("This address cannot be unblocked.");
+      refuse = false;
+      fireEvent.click(within(timeline).getByRole("button", { name: "Unblock address" }));
+      expect(await within(timeline).findByText(/no longer blocked\. You can send the reply again/)).toBeTruthy();
+      expect(within(timeline).queryByRole("button", { name: "Unblock address" })).toBeNull();
+      expect(within(timeline).queryByRole("alert")).toBeNull();
+      expect(calls.some((c) => c.url.endsWith("/retry"))).toBe(false); // sending stays the person's own step
+    });
+
+    it("an agent is pointed to an admin; a viewer gets no actions", async () => {
+      const agent = await show("agent", [BLOCKED]);
+      expect(await within(agent.timeline).findByText(/an admin can unblock it/)).toBeTruthy();
+      expect(within(agent.timeline).queryByRole("button", { name: "Unblock address" })).toBeNull();
+      expect(within(agent.timeline).getByRole("button", { name: "Send again" })).toBeTruthy();
+      cleanup(); vi.unstubAllGlobals();
+      const viewer = await show("viewer", [BLOCKED]);
+      expect(within(viewer.timeline).getByText("Not delivered")).toBeTruthy();
+      expect(within(viewer.timeline).queryByRole("button")).toBeNull();
+    });
   });
 });

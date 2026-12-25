@@ -24,13 +24,29 @@ export interface PostmarkClient {
   send(email: PostmarkSend): Promise<{ messageId: string }>;
 }
 
+/**
+ * Suppressions API (ADR-058; docs checked 2026-12-25), per message stream of the operator's server: `GET
+ * /message-streams/{stream}/suppressions/dump?EmailAddress=` → `{Suppressions: [{EmailAddress, SuppressionReason:
+ * HardBounce|SpamComplaint|ManualSuppression, Origin: Recipient|Customer|Admin, CreatedAt}]}`; `POST …/suppressions/delete
+ * {Suppressions: [{EmailAddress}]}` → HTTP 200 with a `Status` of Deleted or Failed per address. Spam complaints cannot be deleted.
+ */
+export interface SuppressionClient {
+  /** Why the provider sends nothing to this address; null when it does send. */
+  suppression(email: string): Promise<{ reason: string } | null>;
+  /** False: the provider refused. */
+  unsuppress(email: string): Promise<boolean>;
+}
+const STREAM = "outbound";
+const SUPPRESSION_TIMEOUT_MS = 5_000;
+
 /** Postmark refused for good (HTTP 422): wrong address, suppressed recipient, invalid content. */
 export class PostmarkRejected extends PermanentDeliveryError {
   readonly errorCode: number;
-  constructor(errorCode: number, message: string) {
+  constructor(errorCode: number, message: string, to?: string) {
     super(errorCode === 406
       ? "The recipient's address is inactive at our email provider (an earlier hard bounce, spam complaint or suppression)."
-      : `The email provider rejected the message: ${message}`);
+      : `The email provider rejected the message: ${message}`,
+    errorCode === 406 && to ? { blocked_recipient: to.toLowerCase() } : undefined);
     this.name = "PostmarkRejected";
     this.errorCode = errorCode;
   }
@@ -39,20 +55,40 @@ export class PostmarkRejected extends PermanentDeliveryError {
 /** Header values must never carry line breaks (header injection). */
 export const oneLine = (s: string) => s.replace(/[\r\n]+/g, " ").trim();
 
-export function createPostmarkClient(opts: { serverToken: string; baseUrl?: string; fetchImpl?: typeof fetch; timeoutMs?: number }): PostmarkClient {
+export function createPostmarkClient(opts: { serverToken: string; baseUrl?: string; fetchImpl?: typeof fetch; timeoutMs?: number }): PostmarkClient & SuppressionClient {
   const base = (opts.baseUrl ?? "https://api.postmarkapp.com").replace(/\/+$/, "");
   const doFetch = opts.fetchImpl ?? fetch;
+  async function suppressions(method: "GET" | "POST", path: string, body?: unknown): Promise<Record<string, unknown>[]> {
+    const res = await doFetch(`${base}/message-streams/${STREAM}/suppressions/${path}`, {
+      method,
+      headers: { accept: "application/json", "x-postmark-server-token": opts.serverToken, ...(body ? { "content-type": "application/json" } : {}) },
+      ...(body ? { body: JSON.stringify(body) } : {}),
+      signal: AbortSignal.timeout(SUPPRESSION_TIMEOUT_MS),
+    });
+    const json = (await res.json().catch(() => ({}))) as { Suppressions?: unknown };
+    // Never read an unexpected answer as "not suppressed". The address stays out of the error (it is logged).
+    if (res.status !== 200 || !Array.isArray(json.Suppressions)) throw new Error(`Postmark suppressions HTTP ${res.status}`);
+    return json.Suppressions as Record<string, unknown>[];
+  }
+  const entryFor = (rows: Record<string, unknown>[], email: string) => rows.find((r) => String(r.EmailAddress ?? "").toLowerCase() === email.toLowerCase());
   return {
+    async suppression(email) {
+      const row = entryFor(await suppressions("GET", `dump?EmailAddress=${encodeURIComponent(email)}`), email);
+      return row ? { reason: String(row.SuppressionReason ?? "") } : null;
+    },
+    async unsuppress(email) {
+      return entryFor(await suppressions("POST", "delete", { Suppressions: [{ EmailAddress: email }] }), email)?.Status === "Deleted";
+    },
     async send(email) {
       const res = await doFetch(`${base}/email`, {
         method: "POST",
         headers: { "content-type": "application/json", accept: "application/json", "x-postmark-server-token": opts.serverToken },
-        body: JSON.stringify({ MessageStream: "outbound", ...email, Subject: oneLine(email.Subject), From: oneLine(email.From), To: oneLine(email.To) }),
+        body: JSON.stringify({ MessageStream: STREAM, ...email, Subject: oneLine(email.Subject), From: oneLine(email.From), To: oneLine(email.To) }),
         signal: AbortSignal.timeout(opts.timeoutMs ?? 15_000),
       });
       const body = (await res.json().catch(() => ({}))) as { MessageID?: string; ErrorCode?: number; Message?: string };
       if (res.status === 200 && body.ErrorCode === 0 && body.MessageID) return { messageId: body.MessageID };
-      if (res.status === 422) throw new PostmarkRejected(body.ErrorCode ?? 0, (body.Message ?? "invalid request").slice(0, 300));
+      if (res.status === 422) throw new PostmarkRejected(body.ErrorCode ?? 0, (body.Message ?? "invalid request").slice(0, 300), oneLine(email.To));
       // 401 (bad token), 429, 5xx, maintenance: retryable from the message's point of view; the text never includes the token.
       throw new Error(`Postmark HTTP ${res.status} (ErrorCode ${body.ErrorCode ?? "?"}): ${(body.Message ?? "").slice(0, 200)}`);
     },
