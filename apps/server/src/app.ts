@@ -25,6 +25,7 @@ import { searchRoutes } from "./modules/search/routes.ts";
 import { registerSecurityHeaders } from "./http/security-headers.ts";
 import { taxonomyRoutes } from "./modules/taxonomy/routes.ts";
 import { slaRoutes } from "./modules/sla/routes.ts";
+import { aiRoutes } from "./modules/ai/routes.ts";
 import { teamsRoutes } from "./modules/teams/routes.ts";
 import { ingestRoutes } from "./modules/ingest/routes.ts";
 import type { SuppressionClient } from "./lib/postmark.ts";
@@ -51,7 +52,7 @@ import { createApiTokenService } from "./modules/api-tokens/service.ts";
 
 export interface AppDeps {
   config: Pick<Config, "LOG_LEVEL" | "AUTH_DEV_MODE" | "APP_ORIGIN" | "ALLOWED_ORIGINS" | "COOKIE_SECURE" | "TRUST_PROXY" | "RATE_LIMIT_PER_MIN" | "RATE_LIMIT_IP_PER_MIN" | "RATE_LIMIT_AUTH_PER_MIN"> &
-    Partial<Pick<Config, "INGEST_PER_WORKSPACE_PER_MIN" | "INBOUND_EMAIL_DOMAIN" | "FILES_ORIGIN" | "FILES_SIGNING_SECRET" | "WIDGET_ORIGIN" | "NODE_ENV" | "EMAIL_FROM_ADDRESS" | "SLACK_CLIENT_ID" | "SLACK_CLIENT_SECRET" | "SLACK_API_URL" | "TOKEN_ENCRYPTION_KEYS">> &
+    Partial<Pick<Config, "INGEST_PER_WORKSPACE_PER_MIN" | "INBOUND_EMAIL_DOMAIN" | "FILES_ORIGIN" | "FILES_SIGNING_SECRET" | "WIDGET_ORIGIN" | "NODE_ENV" | "EMAIL_FROM_ADDRESS" | "SLACK_CLIENT_ID" | "SLACK_CLIENT_SECRET" | "SLACK_API_URL" | "TOKEN_ENCRYPTION_KEYS" | "AI_PROVIDER" | "AI_MAX_MONTHLY_CAP_USD">> &
     Partial<Pick<Config, "GOOGLE_CLIENT_ID" | "GOOGLE_CLIENT_SECRET" | "GOOGLE_ISSUER" | "MICROSOFT_CLIENT_ID" | "MICROSOFT_CLIENT_SECRET" | "MICROSOFT_ISSUER">>;
   database: Database;
   email: EmailTransport;
@@ -164,6 +165,7 @@ export async function buildApp({ config, database, email, rateLimitStore = new M
   await app.register(taxonomyRoutes(database.db));
   await app.register(slaRoutes(database.db));
   await app.register(teamsRoutes(database.db));
+  await app.register(aiRoutes(database.db, { configured: (config.AI_PROVIDER ?? "none") !== "none", maxMonthlyCapUsd: config.AI_MAX_MONTHLY_CAP_USD ?? 100 }));
   await app.register(viewRoutes(database.db));
   await app.register(notificationRoutes(database.db));
   await app.register(analyticsRoutes(database.db));

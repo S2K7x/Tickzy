@@ -555,3 +555,48 @@ export const metricsDirty = pgTable("metrics_dirty", {
   day: date("day", { mode: "string" }).notNull(),
   createdAt: ts("created_at").notNull().defaultNow(),
 });
+
+/** LLM gateway (T-501a, 0036, ADR-059): AI switches and monthly spend cap. No row = AI off. */
+export const AI_ROUTES = ["triage", "summary", "draft"] as const;
+export type AiRoute = (typeof AI_ROUTES)[number];
+
+export const aiSettings = pgTable("ai_settings", {
+  workspaceId: text("workspace_id").primaryKey(),
+  enabled: boolean("enabled").notNull().default(false),
+  triageEnabled: boolean("triage_enabled").notNull().default(true),
+  summaryEnabled: boolean("summary_enabled").notNull().default(true),
+  draftEnabled: boolean("draft_enabled").notNull().default(true),
+  monthlyCapCents: integer("monthly_cap_cents").notNull().default(2000),
+  updatedAt: ts("updated_at").notNull().defaultNow(),
+});
+
+/** One row per model call: ids, tokens, cost and outcome; never prompts or answers. */
+export const aiActions = pgTable("ai_actions", {
+  id: text("id").primaryKey(),
+  workspaceId: text("workspace_id").notNull(),
+  issueId: text("issue_id"),
+  route: text("route", { enum: AI_ROUTES }).notNull(),
+  requestedBy: text("requested_by"),
+  provider: text("provider").notNull(),
+  model: text("model").notNull(),
+  inputRefs: text("input_refs").array().notNull().default([]),
+  status: text("status", { enum: ["running", "succeeded", "refused", "invalid_output", "failed"] }).notNull().default("running"),
+  errorCode: text("error_code"),
+  inputTokens: integer("input_tokens").notNull().default(0),
+  outputTokens: integer("output_tokens").notNull().default(0),
+  costNanoUsd: bigint("cost_nano_usd", { mode: "number" }).notNull(),
+  latencyMs: integer("latency_ms"),
+  day: date("day", { mode: "string" }).notNull(),
+  createdAt: ts("created_at").notNull().defaultNow(),
+});
+
+/** Spend per workspace, UTC day and route, including the worst case of calls still running. */
+export const aiUsageDaily = pgTable("ai_usage_daily", {
+  workspaceId: text("workspace_id").notNull(),
+  day: date("day", { mode: "string" }).notNull(),
+  route: text("route", { enum: AI_ROUTES }).notNull(),
+  calls: integer("calls").notNull().default(0),
+  inputTokens: bigint("input_tokens", { mode: "number" }).notNull().default(0),
+  outputTokens: bigint("output_tokens", { mode: "number" }).notNull().default(0),
+  costNanoUsd: bigint("cost_nano_usd", { mode: "number" }).notNull().default(0),
+}, (t) => [primaryKey({ columns: [t.workspaceId, t.day, t.route] })]);

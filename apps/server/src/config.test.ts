@@ -14,4 +14,13 @@ describe("config", () => {
   it("requires a database url", () => {
     expect(() => loadConfig({})).toThrow(/DATABASE_URL/);
   });
+
+  it("AI: off by default, needs a key, and never fake or plain http in production (T-501a)", () => {
+    const dev = { DATABASE_URL: "postgres://tickzy_app:x@localhost:5432/x" };
+    expect(loadConfig(dev)).toMatchObject({ AI_PROVIDER: "none", AI_MAX_MONTHLY_CAP_USD: 100 });
+    expect(() => loadConfig({ ...dev, AI_PROVIDER: "anthropic" })).toThrow(/ANTHROPIC_API_KEY/);
+    expect(loadConfig({ ...dev, AI_PROVIDER: "fake" }).AI_PROVIDER).toBe("fake");
+    expect(() => loadConfig({ ...dev, NODE_ENV: "production", AI_PROVIDER: "fake" })).toThrow(/fake AI provider/);
+    expect(() => loadConfig({ ...dev, NODE_ENV: "production", ANTHROPIC_API_URL: "http://ai.example.com" })).toThrow(/ANTHROPIC_API_URL must use https/);
+  });
 });

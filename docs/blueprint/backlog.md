@@ -97,11 +97,12 @@
 | T-406c | P1 | S | T-406b, T-404a | Collaborators see own-team scope (UX S1): collaborator team membership + scoping of issues, Overview and analytics to their teams — **needs a founder decision** on how collaborators join teams (teams hold admins/agents only today, ADR-050) | UX S1, FR-1.3 | integration + component |
 
 ### M5 · AI copilot & knowledge (Epics E10, E11)
-| T-501 | P0 | M | T-009 | LLM gateway (routes, provider adapters Anthropic/OpenAI, fake provider, metering, spend cap) | ADR-013; security: threat-model §8 (spend cap hard stop, redaction hook, zero-retention providers, ai_actions log) | unit with fake; cost accounting tests |
-| T-502 | P0 | M | T-501,T-202 | AI triage job (title, priority rubric, labels, area) + ai_actions log | FR-7.1 | golden-set eval (fake + recorded) |
-| T-503 | P0 | M | T-501 | Summaries | FR-7.2 | |
+| T-501a ✅ | P0 | M | T-009 | LLM gateway: routes, Anthropic adapter, fake provider, metering, hard spend cap, redaction, AI settings API | ADR-013, ADR-059; threat-model §8 | done 2026-12-25: cost, cap (incl. a race test), redaction, adapter against a local HTTP server, isolation. Not run against the real provider |
+| T-501b | P0 | S | T-501a, **founder** | OpenAI fallback when Anthropic is down or refuses (ADR-013) | ADR-059 | waits for the founder: OpenAI account and terms, or drop the fallback for the MVP |
+| T-502 | P0 | M | T-501a,T-202 | AI triage job (title, priority rubric, labels, area) + answers in the ai_actions log (covered by Slack erasure, ADR-044) + limits on automatic runs per issue and for unverified senders | FR-7.1; threat-model §8 | golden-set eval (fake + recorded) |
+| T-503 | P0 | M | T-501a | Summaries | FR-7.2 | |
 | T-504 | P0 | L | T-201 | Knowledge sources: URL crawler (sitemap, robots), chunking, embeddings, pgvector (requires pgvector-enabled Postgres) | FR-8.1 | integration (pgvector in CI image) |
-| T-505 | P0 | L | T-504,T-501 | Hybrid retrieval + rerank + draft replies with citations + validator | FR-7.3, FR-8.2; security: threat-model §8 (untrusted content in data position SEC-11, tenant-scoped retrieval, validator blocks internal-only content) | retrieval eval; validator unit tests |
+| T-505 | P0 | L | T-504,T-501a | Hybrid retrieval + rerank + draft replies with citations + validator | FR-7.3, FR-8.2; security: threat-model §8 (untrusted content in data position SEC-11, tenant-scoped retrieval, validator blocks internal-only content) | retrieval eval; validator unit tests |
 | T-506 | P0 | M | T-505 | Similar issues | FR-7.4 | |
 | T-507 | P0 | M | T-502,T-209 | AI UI: suggestion card, AI log tab, settings (toggles, cap) | UX S2/S6 | component tests |
 | T-508 | P0 | L | T-505 | Customer agent shadow mode (would-have-replied entries, handoff policy config) | FR-7.7 (shadow); security: threat-model §8 (no acting tools; shadow only) | scenario tests |

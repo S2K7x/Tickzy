@@ -91,8 +91,9 @@ erDiagram
 0026 (T-402b-1): `saved_views.base` also allows `breaching`, `saved_views.sort` also allows `sla` (CHECKs widened; existing rows unaffected). The Breaching filter and the SLA-due sort read an issue's running targets through `sla_targets_one_open (issue_id, metric)`; no new index.
 
 ### AI & knowledge (M4)
-| `ai_actions` | id `aia_`, workspace_id, issue_id, route, kind(triage,draft,summary,segment), input_ref, output jsonb, sources jsonb, model, tokens_in, tokens_out, cost_usd numeric(10,5), latency_ms, accepted bool null, created_at |
-| `ai_usage_daily` | workspace_id, day, route, tokens, cost_usd |
+| `ai_settings` (0036) | workspace_id PK, enabled (default false; no row = off), triage_enabled, summary_enabled, draft_enabled, monthly_cap_cents (default 2000), updated_at | ADR-059 |
+| `ai_actions` (0036) | id `aia_`, workspace_id, issue_id null (composite FK, SET NULL), route (triage, summary, draft), requested_by null (= automatic), provider, model, input_refs text[] (record ids only), status (running, succeeded, refused, invalid_output, failed), error_code, input_tokens, output_tokens, cost_nano_usd bigint (worst case while running), latency_ms, day, created_at | no prompts or answers; no DELETE, UPDATE only on outcome columns. Answer, sources and accepted come with T-502/T-505 |
+| `ai_usage_daily` (0036) | PK (workspace_id, day UTC, route), calls, input_tokens, output_tokens, cost_nano_usd (includes the worst case of running calls) | the spend cap is checked against its month sum |
 | `knowledge_sources` | id, workspace_id, kind(url_crawl,manual,issue_history), config, status, visibility(public,internal) |
 | `knowledge_documents` | id, workspace_id, source_id, title, url, content_hash, updated_at |
 | `knowledge_chunks` | id, workspace_id, document_id, ordinal, text, tsv tsvector, embedding vector(1024), embed_model, visibility, source_provenance | HNSW(embedding vector_cosine_ops); GIN(tsv) |

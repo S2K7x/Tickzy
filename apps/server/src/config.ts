@@ -84,6 +84,15 @@ const ConfigSchema = z
     SLACK_FILES_ORIGIN: z.url().default(SLACK_FILES_ORIGIN),
     SLACK_API_URL: z.url().default("https://slack.com"),
     TOKEN_ENCRYPTION_KEYS: z.string().min(10).max(4000).optional(),
+    /**
+     * AI provider (T-501a, ADR-059): "none" (default: AI features are unavailable), "anthropic", or "fake" (development
+     * and tests: fixed answers, no network). Each workspace admin still has to turn AI on.
+     */
+    AI_PROVIDER: z.enum(["none", "fake", "anthropic"]).default("none"),
+    ANTHROPIC_API_KEY: z.string().min(10).max(300).optional(),
+    ANTHROPIC_API_URL: z.url().default("https://api.anthropic.com"),
+    /** The most a workspace may spend on AI per month, whatever cap its admin sets: the operator pays the provider. */
+    AI_MAX_MONTHLY_CAP_USD: z.coerce.number().int().min(0).max(100_000).default(100),
     /** Google / Microsoft sign-in (T-101b, ADR-024). A provider is offered only when its client id and secret are set. */
     GOOGLE_CLIENT_ID: z.string().optional(),
     GOOGLE_CLIENT_SECRET: z.string().optional(),
@@ -165,6 +174,15 @@ const ConfigSchema = z
     }
     if (c.NODE_ENV === "production" && new URL(c.SLACK_FILES_ORIGIN).origin !== SLACK_FILES_ORIGIN) {
       ctx.addIssue({ code: "custom", path: ["SLACK_FILES_ORIGIN"], message: `SLACK_FILES_ORIGIN must be ${SLACK_FILES_ORIGIN} in production` });
+    }
+    if (c.AI_PROVIDER === "anthropic" && !c.ANTHROPIC_API_KEY) {
+      ctx.addIssue({ code: "custom", path: ["ANTHROPIC_API_KEY"], message: "AI_PROVIDER=anthropic needs ANTHROPIC_API_KEY" });
+    }
+    if (c.NODE_ENV === "production" && c.AI_PROVIDER === "fake") {
+      ctx.addIssue({ code: "custom", path: ["AI_PROVIDER"], message: "the fake AI provider is for development only" });
+    }
+    if (c.NODE_ENV === "production" && !c.ANTHROPIC_API_URL.startsWith("https://")) {
+      ctx.addIssue({ code: "custom", path: ["ANTHROPIC_API_URL"], message: "ANTHROPIC_API_URL must use https in production" });
     }
     if (c.NODE_ENV === "production" && !c.COOKIE_SECURE) {
       ctx.addIssue({ code: "custom", path: ["COOKIE_SECURE"], message: "cookies must be Secure in production" });

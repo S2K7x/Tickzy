@@ -15,6 +15,9 @@ describe("migrations", () => {
     expect(rows.map((r) => r.relname)).toEqual([
       "account_domains",
       "accounts",
+      "ai_actions",
+      "ai_settings",
+      "ai_usage_daily",
       "api_tokens",
       "attachments",
       "audit_log",
