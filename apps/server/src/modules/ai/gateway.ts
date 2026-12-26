@@ -1,4 +1,4 @@
-import { and, eq, gte, sql } from "drizzle-orm";
+import { and, count, eq, gte, isNull, sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 import { isId, newId } from "@tickzy/shared";
 import { schema, withWorkspace, type AiRoute, type Db, type Tx } from "@tickzy/db";
@@ -24,16 +24,24 @@ export interface AiRequest<T> {
   issueId?: string | undefined;
   /** The member who asked; leave out for automatic runs. */
   requestedBy?: string | undefined;
+  /** Automatic runs only: caused by a sender nobody vouches for (unverified email, anonymous chat). */
+  untrustedSender?: boolean | undefined;
   /** Ids of the records the data came from (for the AI log). */
   inputRefs?: string[] | undefined;
 }
 
 export type AiFailure =
-  | "not_configured" | "disabled" | "cap_reached" | "too_large"   // nothing was sent
+  | "not_configured" | "disabled" | "cap_reached" | "limit_reached" | "too_large"   // nothing was sent
   | "refused" | "invalid_output" | "unavailable";                 // logged in ai_actions
 export type AiResult<T> =
   | { ok: true; actionId: string; output: T; model: string }
   | { ok: false; reason: AiFailure; actionId: string | null; retryable: boolean };
+
+/**
+ * Limits on runs nobody asked for (threat model §8, ADR-060), so that a flood of messages cannot use up the month's money
+ * in a day: per issue and feature, and per workspace and UTC day, with a small share for senders nobody vouches for.
+ */
+export const AUTOMATIC_LIMITS = { perIssue: 3, perDay: 500, untrustedPerDay: 50 };
 
 export interface AiGateway { complete<T>(req: AiRequest<T>): Promise<AiResult<T>> }
 
@@ -56,19 +64,31 @@ export async function monthSpendNanoUsd(tx: Tx): Promise<number> {
 
 const FEATURE = { triage: "triageEnabled", summary: "summaryEnabled", draft: "draftEnabled" } as const;
 
-export function createAiGateway(deps: { db: Db; provider: ModelProvider | null; maxMonthlyCapUsd: number; log: (msg: string, err?: unknown) => void }): AiGateway {
+export function createAiGateway(deps: { db: Db; provider: ModelProvider | null; maxMonthlyCapUsd: number; limits?: typeof AUTOMATIC_LIMITS; log: (msg: string, err?: unknown) => void }): AiGateway {
+  const limits = deps.limits ?? AUTOMATIC_LIMITS;
   const { db, provider } = deps;
   const notSent = (reason: AiFailure): { ok: false; reason: AiFailure; actionId: null; retryable: false } => ({ ok: false, reason, actionId: null, retryable: false });
+
+  /** Counted under the settings lock (see `reserve`), so parallel runs cannot pass a limit together. */
+  async function overAutomaticLimit(tx: Tx, req: AiRequest<unknown>): Promise<boolean> {
+    const a = schema.aiActions;
+    const n = async (...where: SQL[]) => Number((await tx.select({ n: count() }).from(a).where(and(isNull(a.requestedBy), ...where)))[0]!.n);
+    if (req.issueId && await n(eq(a.issueId, req.issueId), eq(a.route, req.route)) >= limits.perIssue) return true;
+    const today = eq(a.day, UTC_TODAY);
+    if (await n(today) >= limits.perDay) return true;
+    return !!req.untrustedSender && await n(today, eq(a.untrustedSender, true)) >= limits.untrustedPerDay;
+  }
 
   /** Books the worst case under a lock on the settings row, so parallel calls cannot pass the cap together. */
   async function reserve(req: AiRequest<unknown>, model: string, worst: number): Promise<{ id: string } | { blocked: AiFailure }> {
     return withWorkspace(db, { workspaceId: req.workspaceId }, async (tx) => {
       const [settings] = await tx.select().from(schema.aiSettings).for("update");
       if (!settings?.enabled || !settings[FEATURE[req.route]]) return { blocked: "disabled" as const };
+      if (!req.requestedBy && await overAutomaticLimit(tx, req)) return { blocked: "limit_reached" as const };
       if (await monthSpendNanoUsd(tx) + worst > effectiveCapNanoUsd(settings.monthlyCapCents, deps.maxMonthlyCapUsd)) return { blocked: "cap_reached" as const };
       const id = newId("aiAction");
       const [row] = await tx.insert(schema.aiActions).values({
-        id, workspaceId: req.workspaceId, issueId: req.issueId ?? null, route: req.route, requestedBy: req.requestedBy ?? null,
+        id, workspaceId: req.workspaceId, issueId: req.issueId ?? null, route: req.route, requestedBy: req.requestedBy ?? null, untrustedSender: req.untrustedSender ?? false,
         provider: provider!.name, model, inputRefs: req.inputRefs ?? [], costNanoUsd: worst, day: UTC_TODAY,
       }).returning({ day: schema.aiActions.day });
       await tx.insert(schema.aiUsageDaily).values({ workspaceId: req.workspaceId, day: row!.day, route: req.route, calls: 1, costNanoUsd: worst })

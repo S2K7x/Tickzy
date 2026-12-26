@@ -5,7 +5,7 @@ import type { Db } from "@tickzy/db";
 import { requireMember, WorkspaceHeader } from "../../http/auth.ts";
 import { createTaxonomyService } from "./service.ts";
 
-const Label = z.object({ id: z.string(), name: z.string(), color: z.string(), description: z.string().nullable(), parent_id: z.string().nullable() });
+const Label = z.object({ id: z.string(), name: z.string(), color: z.string(), description: z.string().nullable(), parent_id: z.string().nullable(), ai_enabled: z.boolean().describe("AI triage may use this label") });
 
 export function taxonomyRoutes(db: Db) {
   const service = createTaxonomyService(db);
@@ -27,5 +27,15 @@ export function taxonomyRoutes(db: Db) {
         response: { 201: Label },
       },
     }, async (req, reply) => reply.code(201).send(await service.createLabel(await requireMember(db, req, "issues:write"), req.body)));
+
+    r.patch("/v1/labels/:id", {
+      schema: {
+        tags: ["taxonomy"], summary: "Let AI triage use a label, and describe when it fits (admin, audited)", headers: WorkspaceHeader,
+        params: z.object({ id: z.string() }),
+        body: z.object({ ai_enabled: z.boolean().optional(), description: z.string().trim().max(500).nullable().optional() }).strict()
+          .refine((b) => b.ai_enabled !== undefined || b.description !== undefined, "nothing to change"),
+        response: { 200: Label },
+      },
+    }, async (req) => service.updateLabel(await requireMember(db, req, "ai:manage"), req.params.id, req.body));
   };
 }

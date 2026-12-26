@@ -316,7 +316,9 @@ describe("Slack events: edits, deletes, failures, uninstall", () => {
     expect(row.edited_at).not.toBeNull();
     const events = async () => (await t.owner.query("SELECT type, data FROM issue_events WHERE issue_id = $1 AND type LIKE 'issue.message_%' ORDER BY id", [row.issue_id])).rows;
     expect((await events()).map((e) => e.type)).toEqual(["issue.message_edited"]);
+    await t.owner.query("INSERT INTO ai_actions (id, workspace_id, issue_id, route, provider, model, input_refs, cost_nano_usd, day, result) SELECT 'aia_del', workspace_id, issue_id, 'triage', 'fake', 'm', ARRAY[id], 1, current_date, '{\"reason\":\"typo\"}' FROM messages WHERE id = $1", [row.id]);
     await deliver({ type: "message", subtype: "message_deleted", hidden: true, channel: "C0CUST", ts: `${m.ts}8`, deleted_ts: m.ts });
+    expect((await t.owner.query("SELECT result FROM ai_actions WHERE id = 'aia_del'")).rows).toEqual([{ result: null }]); // ADR-060
     row = await message("C0CUST", m.ts);
     expect(row).toMatchObject({ body_text: "" });
     expect(row.deleted_at).not.toBeNull();

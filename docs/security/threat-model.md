@@ -204,7 +204,7 @@ _Postmark calls (T-303) go to an operator-configured host (https enforced in pro
 | I | **Internal notes or other customers' data in a customer-facing draft** | Draft context built from the issue's own customer-visible thread + allowed knowledge; the validator rejects drafts citing internal-only sources or containing content from internal notes before display (architecture §9) |
 | I | Data sent to LLM providers retained or used for training | Providers under zero-retention / no-training terms where available; per-workspace AI on/off switch (**existing, T-501a:** off until an admin turns it on); redaction hook in the gateway for obvious secrets (keys, card numbers) before sending (**existing, T-501a**, best effort); documented subprocessors |
 | T | Hallucinated facts sent to customers | Citations required; validator checks citation coverage; human-in-the-loop send in MVP; shadow mode before any autonomous replies |
-| D | **Cost abuse** (an attacker floods a channel to burn AI spend) | Per-workspace monthly spend cap with hard stop (**existing, T-501a**, ADR-059: worst case booked before sending, operator ceiling above the workspace cap); **required, T-502:** per-issue/day limits on automatic AI runs; AI not triggered for unverified email senders or anonymous widget floods above a threshold |
+| D | **Cost abuse** (an attacker floods a channel to burn AI spend) | Per-workspace monthly spend cap with hard stop (**existing, T-501a**, ADR-059: worst case booked before sending, operator ceiling above the workspace cap); automatic runs limited (**existing, T-502a**, ADR-060): 3 per issue, 500 per workspace and day, of which 50 for unverified email senders and anonymous chat; never for automated mail or spam |
 | R | Unexplainable AI actions | Every AI call logged in `ai_actions` (route, model, tokens, cost, inputs' ids, outcome; **existing, T-501a**) and shown in the AI log tab |
 
 ## 9. Platform & operations
@@ -232,7 +232,7 @@ _Postmark calls (T-303) go to an operator-configured host (https enforced in pro
 | TM-10 | No dependency/secret scanning or SAST in CI | — | **Mitigated 2026-11-24** (T-112, ADR-030); git-history scan and CodeQL not in place (ADR-030 limits) |
 | TM-11 | Widget impersonation of end users | Medium · High | HMAC identity in T-308; unsigned = anonymous |
 | TM-13 | Shared sender address: one workspace's complaints hurt every workspace's deliverability | Medium · Medium | **Reduced** (T-303b-1): workspaces can send from their own verified domain; those without one still share the operator sender. Option: a Postmark message stream per workspace if isolation is needed |
-| TM-12 | Prompt injection / AI cost abuse | High · Medium | **Partly mitigated** (T-501a: data position, no tools, hard spend cap); automatic-run limits (T-502) and the draft validator (T-505) remain |
+| TM-12 | Prompt injection / AI cost abuse | High · Medium | **Partly mitigated** (T-501a: data position, no tools, hard spend cap; T-502a: limits on automatic runs, triage can only pick from lists the team controls); the draft validator (T-505) remains |
 
 ## 11. How this model is kept current
 - New channel, provider, public endpoint or SECURITY DEFINER function → add a section/row here in the same change.

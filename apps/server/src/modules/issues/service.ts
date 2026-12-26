@@ -7,7 +7,7 @@ import type { MemberContext } from "../../http/auth.ts";
 import { can } from "../../permissions.ts";
 import { validateCustom } from "../../lib/custom-fields.ts";
 import { after, decodeKeyset, encodeKeyset, type KeyColumn } from "../../lib/keyset.ts";
-import { changeStatus, createIssue, issueKey, recordEvent, type Issue } from "./domain.ts";
+import { changeStatus, createIssue, issueKey, recordEvent, type EventActor, type Issue } from "./domain.ts";
 import { authorName } from "../messages/service.ts";
 import { breachingCondition, NEXT_DUE, rematchSla, slaForIssues, type SlaDto } from "../sla/engine.ts";
 import { autoAssignByTeam } from "../teams/service.ts";
@@ -213,7 +213,8 @@ export type UpdateInput = IssueFields & {
 export type BulkInput = Omit<UpdateInput, "version" | "title" | "custom" | "requester_contact_id" | "account_id" | "labels">;
 export type BulkResult = { ref: string; ok: true; issue: IssueDto } | { ref: string; ok: false; error: { code: string; message: string } };
 
-async function applyUpdate(tx: Tx, ctx: MemberContext, ref: string, input: UpdateInput): Promise<IssueDto> {
+/** The one path for changing an issue's fields: by a person, a token, or AI triage (ADR-060). */
+export async function applyIssueUpdate(tx: Tx, ctx: { workspaceId: string; actor: EventActor }, ref: string, input: UpdateInput): Promise<IssueDto> {
   const found = await resolveIssueRef(tx, ref);
   const [issue] = await tx.select().from(schema.issues).where(eq(schema.issues.id, found.id)).for("update");
   if (input.version !== undefined && input.version !== issue!.version) throw new AppError("conflict", "The issue was changed by someone else. Reload and try again.");
@@ -398,7 +399,7 @@ export function createIssuesService(db: Db, opts: IssuesServiceOptions = {}) {
     get: (ctx: MemberContext, ref: string) => withWorkspace(db, ctx, async (tx) => (await toDtos(tx, [await resolveIssueRef(tx, ref)]))[0]!),
 
     /** Partial update; each kind of change is recorded on the timeline. `version` (optional) guards concurrent edits. */
-    update: (ctx: MemberContext, ref: string, input: UpdateInput): Promise<IssueDto> => withWorkspace(db, ctx, (tx) => applyUpdate(tx, ctx, ref, input)),
+    update: (ctx: MemberContext, ref: string, input: UpdateInput): Promise<IssueDto> => withWorkspace(db, ctx, (tx) => applyIssueUpdate(tx, ctx, ref, input)),
 
     /** The Slack threads an issue is made of, and which of them can become their own issue (ADR-054). */
     threads: (ctx: MemberContext, ref: string): Promise<{ data: ThreadDto[] }> => withWorkspace(db, ctx, async (tx) => ({ data: await listThreads(tx, (await resolveIssueRef(tx, ref)).id) })),
@@ -437,7 +438,7 @@ export function createIssuesService(db: Db, opts: IssuesServiceOptions = {}) {
         const results: BulkResult[] = [];
         for (const ref of [...new Set(refs)]) {
           try {
-            const issue = await tx.transaction((sp) => applyUpdate(sp, ctx, ref, input));
+            const issue = await tx.transaction((sp) => applyIssueUpdate(sp, ctx, ref, input));
             results.push({ ref, ok: true, issue });
           } catch (err) {
             if (!(err instanceof AppError)) throw err;

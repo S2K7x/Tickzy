@@ -13,6 +13,7 @@ import { MAX_SLACK_TEXT, mentionedUsers, slackToPlain } from "./text.ts";
 import { formattedSlack, slackLabels, trimRichText, type RichBlock } from "./rich-text.ts";
 import { joinsGroup, tsSeconds } from "./segment.ts";
 import { forgetMemberSlackAccounts, revokeSlackConnection } from "./erasure.ts";
+import { forgetAiAnswers } from "../ai/answers.ts";
 import { filesText, recordSlackFiles, removeDeletedFiles, removeMessageFiles, trimFiles, type SlackFileRef } from "./files.ts";
 
 /**
@@ -349,6 +350,7 @@ async function deleteMessage(tx: Tx, workspaceId: string, channel: string, delet
   if (!row || row.deletedAt) return "ignored" as const;
   await tx.update(schema.messages).set({ bodyText: "", bodyAst: null, deletedAt: new Date() }).where(eq(schema.messages.id, row.id));
   await removeMessageFiles(tx, workspaceId, row.id);
+  await forgetAiAnswers(tx, sql`SELECT ${row.id}::text`);
   if (row.issueId) await recordEvent(tx, workspaceId, row.issueId, "issue.message_deleted", { type: "system", id: null }, { message_id: row.id, source: "slack" });
   await tx.insert(schema.outbox).values({ workspaceId, type: "message.updated", payload: { message_id: row.id, issue_id: row.issueId } });
   return "processed" as const;

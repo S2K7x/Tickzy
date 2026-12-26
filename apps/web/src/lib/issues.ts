@@ -347,9 +347,10 @@ export function describeEvent(e: TimelineEvent["event"], names: { member: (membe
         if (k === "title") return "title changed";
         return `${k.replace(/_/g, " ")} changed`;
       });
+      if (e.actor.type === "ai") return `AI set ${parts.map((p) => p.replace(/ changed$/, "")).join(", ")} · automatically, from the customer's message`;
       return parts.length ? `Updated ${parts.join(", ")}` : "Updated";
     }
-    case "issue.labels_changed": return "Labels changed";
+    case "issue.labels_changed": return e.actor.type === "ai" ? "AI set labels · automatically, from the customer's message" : "Labels changed";
     case "issue.followup_of": return `Follow-up to ${d.key}`;
     case "issue.followup_opened": return `Customer wrote again — follow-up ${d.key} opened`;
     case "issue.split_from": return `Split from ${d.key}`;

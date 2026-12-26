@@ -194,5 +194,8 @@ describe("inbox helpers", () => {
     expect(describeEvent({ type: "sla.warning", actor: { type: "system", id: null }, data: { metric: "first_response", due_at: "2026-12-06T10:00:00Z" } }, names)).toBe("SLA warning: first response is due soon");
     expect(describeEvent({ type: "sla.breached", actor: { type: "system", id: null }, data: { metric: "follow_up", due_at: "2026-12-06T10:00:00Z" } }, names)).toMatch(/^SLA breached: follow-up was due Dec 6, /);
     expect(describeEvent({ type: "issue.updated", actor: { type: "user", id: null }, data: { changes: { priority: { from: "normal", to: "urgent" } } } }, names)).toBe("Updated priority → Urgent");
+    const ai = { type: "ai", id: "aia_1" };
+    expect(describeEvent({ type: "issue.updated", actor: ai, data: { changes: { title: { from: "Hi", to: "Export fails" }, priority: { from: "normal", to: "high" }, product_area: { from: null, to: "Exports" } } } }, names)).toBe("AI set title, priority → High, product area · automatically, from the customer's message");
+    expect(describeEvent({ type: "issue.labels_changed", actor: ai, data: { added: ["lbl_1"], removed: [] } }, names)).toBe("AI set labels · automatically, from the customer's message");
   });
 });

@@ -1,7 +1,9 @@
 import type { Database } from "@tickzy/db";
 import { QUEUE_RETRY_LIMIT, type JobQueue } from "./queue.ts";
-import { Subscriptions } from "./relay.ts";
+import { jobIdFor, Subscriptions } from "./relay.ts";
 import type { DeliveryRegistry } from "../modules/messages/delivery.ts";
+import type { AiGateway } from "../modules/ai/gateway.ts";
+import { runTriage, TRIAGE_DELAY_MS } from "../modules/ai/triage.ts";
 import { deliverPendingMessage } from "../modules/messages/service.ts";
 import { createIngestRegistry, type IngestRegistry } from "../modules/ingest/channel.ts";
 import { processInboundEvent } from "../modules/ingest/processor.ts";
@@ -34,6 +36,8 @@ export const SCAN_ATTACHMENT_QUEUE = "scan-attachment";
 export const IMPORT_SLACK_FILE_QUEUE = "import-slack-file";
 export const PURGE_FILES_QUEUE = "purge-files";
 export const SLACK_TRIAGE_QUEUE = "slack-triage";
+export const AI_TRIAGE_QUEUE = "ai-triage";
+export const AI_TRIAGE_RUN_QUEUE = "ai-triage-run";
 export const WIDGET_REPLY_QUEUE = "widget-reply";
 export const WIDGET_NOTIFY_QUEUE = "widget-notify";
 export const NOTIFY_QUEUE = "notify";
@@ -45,7 +49,7 @@ export const SLACK_SLA_NOTICE_QUEUE = "slack-sla-notice";
  * Central registry of event subscriptions and their consumers. Modules add entries here as they are built
  * (SLA recompute in M4, AI triage in M5, webhooks in M6 …).
  */
-export function registerConsumers(deps: { database: Database; queue: JobQueue; channels: DeliveryRegistry; ingest?: IngestRegistry | undefined; files?: { store: ObjectStore; scanner: Scanner | null } | null | undefined; slack?: { api: SlackApi; vault: Vault; appOrigin: string; download?: SlackFileDownload } | null | undefined; widgetEmail?: { email: EmailTransport; widgetOrigin: string; delayMs?: number } | null | undefined; notifyEmail?: { email: EmailTransport; appOrigin: string } | null | undefined; log: (msg: string, err?: unknown) => void }): { subscriptions: Subscriptions; start(): Promise<void> } {
+export function registerConsumers(deps: { database: Database; queue: JobQueue; channels: DeliveryRegistry; ingest?: IngestRegistry | undefined; files?: { store: ObjectStore; scanner: Scanner | null } | null | undefined; slack?: { api: SlackApi; vault: Vault; appOrigin: string; download?: SlackFileDownload } | null | undefined; widgetEmail?: { email: EmailTransport; widgetOrigin: string; delayMs?: number } | null | undefined; notifyEmail?: { email: EmailTransport; appOrigin: string } | null | undefined; ai?: { gateway: AiGateway; triageDelayMs?: number } | null | undefined; log: (msg: string, err?: unknown) => void }): { subscriptions: Subscriptions; start(): Promise<void> } {
   const ingest = deps.ingest ?? createIngestRegistry();
   const subscriptions = new Subscriptions()
     .subscribe("message.created", DELIVER_MESSAGE_QUEUE)
@@ -55,6 +59,7 @@ export function registerConsumers(deps: { database: Database; queue: JobQueue; c
     .subscribe("attachment.import_requested", IMPORT_SLACK_FILE_QUEUE)
     .subscribe("attachment.purge_requested", PURGE_FILES_QUEUE)
     .subscribe("issue.created", SLACK_TRIAGE_QUEUE)
+    .subscribe("issue.created", AI_TRIAGE_QUEUE)
     .subscribe("message.delivered", WIDGET_REPLY_QUEUE)
     .subscribe("sla.warning", NOTIFY_QUEUE)
     .subscribe("sla.breached", NOTIFY_QUEUE)
@@ -96,6 +101,18 @@ export function registerConsumers(deps: { database: Database; queue: JobQueue; c
       await deps.queue.work<OutboxJob>(SLACK_TRIAGE_QUEUE, async (job) => {
         if (!deps.slack) return;
         await postTriageThread({ db: deps.database.db, ...deps.slack }, { workspaceId: job.data.workspace_id, issueId: String(job.data.payload.issue_id) });
+      }, { concurrency: 2 });
+      // T-502a: AI triage of a new issue (ADR-060), a little later: people often write "Hi" first and the problem next.
+      await deps.queue.work<OutboxJob>(AI_TRIAGE_QUEUE, async (job) => {
+        if (!deps.ai) return;
+        await deps.queue.send(AI_TRIAGE_RUN_QUEUE, { workspace_id: job.data.workspace_id, issue_id: String(job.data.payload.issue_id) },
+          { id: jobIdFor(job.data.event_id, job.data.created_at, AI_TRIAGE_RUN_QUEUE), startAfter: Date.now() + (deps.ai.triageDelayMs ?? TRIAGE_DELAY_MS) });
+      });
+      await deps.queue.work<{ workspace_id: string; issue_id: string }>(AI_TRIAGE_RUN_QUEUE, async (job) => {
+        if (!deps.ai) return;
+        const res = await runTriage({ db: deps.database.db, ai: deps.ai.gateway }, { workspaceId: job.data.workspace_id, issueId: job.data.issue_id });
+        // The queue tries again with backoff; the gateway's limit per issue ends it.
+        if (res.status === "skipped" && res.retry) throw new Error(`AI triage will be tried again: ${res.reason}`);
       }, { concurrency: 2 });
       // T-308c: a delivered team reply in a widget chat → check a few minutes later whether the visitor saw it; if not,
       // email it to their host-verified address (ADR-043). Without a widget origin (no unsubscribe link): nothing.

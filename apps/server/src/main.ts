@@ -4,6 +4,8 @@ import { buildApp } from "./app.ts";
 import { createPgBossQueue } from "./jobs/queue.ts";
 import { startWorker, type Worker } from "./worker.ts";
 import { ConsoleEmailTransport } from "./lib/email.ts";
+import { createModelProvider } from "./modules/ai/create-provider.ts";
+import { createAiGateway } from "./modules/ai/gateway.ts";
 import { createDeliveryRegistry } from "./modules/messages/delivery.ts";
 import { createIngestRegistry } from "./modules/ingest/channel.ts";
 import { postmarkInboundChannel } from "./modules/email/inbound-channel.ts";
@@ -71,6 +73,7 @@ void searchIndexAvailable(database.db).then((ok) => {
 let worker: Worker | null = null;
 
 if (roleArg === "worker" || roleArg === "all") {
+  const aiProvider = createModelProvider(config);
   worker = await startWorker({
     database,
     queue: createPgBossQueue(config.DATABASE_URL),
@@ -81,6 +84,8 @@ if (roleArg === "worker" || roleArg === "all") {
     // SLA notification emails (T-402b-3a, ADR-048): from the operator sender, links back to the app.
     notifyEmail: { email: emailTransport, appOrigin: new URL(config.APP_ORIGIN).origin },
     widgetEmail: config.WIDGET_ORIGIN ? { email: emailTransport, widgetOrigin: new URL(config.WIDGET_ORIGIN).origin, ...(config.WIDGET_EMAIL_DELAY_SECONDS !== undefined ? { delayMs: config.WIDGET_EMAIL_DELAY_SECONDS * 1000 } : {}) } : null,
+    // Automatic AI triage (T-502a, ADR-060); each workspace's admin decides whether AI runs at all.
+    ai: aiProvider ? { gateway: createAiGateway({ db: database.db, provider: aiProvider, maxMonthlyCapUsd: config.AI_MAX_MONTHLY_CAP_USD, log: (msg, err) => app.log.error({ err }, msg) }) } : null,
     inboundRetentionDays: config.INBOUND_RETENTION_DAYS,
     log: (msg, err) => app.log.error({ err }, msg),
   });

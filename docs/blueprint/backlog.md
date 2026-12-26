@@ -99,12 +99,13 @@
 ### M5 · AI copilot & knowledge (Epics E10, E11)
 | T-501a ✅ | P0 | M | T-009 | LLM gateway: routes, Anthropic adapter, fake provider, metering, hard spend cap, redaction, AI settings API | ADR-013, ADR-059; threat-model §8 | done 2026-12-25: cost, cap (incl. a race test), redaction, adapter against a local HTTP server, isolation. Not run against the real provider |
 | T-501b | P0 | S | T-501a, **founder** | OpenAI fallback when Anthropic is down or refuses (ADR-013) | ADR-059 | waits for the founder: OpenAI account and terms, or drop the fallback for the MVP |
-| T-502 | P0 | M | T-501a,T-202 | AI triage job (title, priority rubric, labels, area) + answers in the ai_actions log (covered by Slack erasure, ADR-044) + limits on automatic runs per issue and for unverified senders | FR-7.1; threat-model §8 | golden-set eval (fake + recorded) |
+| T-502a ✅ | P0 | M | T-501a,T-202 | AI triage job (title, priority rubric, labels, area) + answers in the ai_actions log (covered by Slack erasure) + limits on automatic runs per issue, per day and for unverified senders; `ai_enabled` on labels (API) | FR-7.1; ADR-060; threat-model §8 | done 2026-12-26: 24 triage tests, 24 mutants, browser check against a stand-in for the Anthropic API |
+| T-502b | P0 | S | T-502a, **founder** (provider key) | Golden-set eval of triage: labelled example requests, run on the real model, answers recorded for CI | FR-7.1 | accuracy per field reported; recorded answers replayed in CI |
 | T-503 | P0 | M | T-501a | Summaries | FR-7.2 | |
 | T-504 | P0 | L | T-201 | Knowledge sources: URL crawler (sitemap, robots), chunking, embeddings, pgvector (requires pgvector-enabled Postgres) | FR-8.1 | integration (pgvector in CI image) |
 | T-505 | P0 | L | T-504,T-501a | Hybrid retrieval + rerank + draft replies with citations + validator | FR-7.3, FR-8.2; security: threat-model §8 (untrusted content in data position SEC-11, tenant-scoped retrieval, validator blocks internal-only content) | retrieval eval; validator unit tests |
 | T-506 | P0 | M | T-505 | Similar issues | FR-7.4 | |
-| T-507 | P0 | M | T-502,T-209 | AI UI: suggestion card, AI log tab, settings (toggles, cap) | UX S2/S6 | component tests |
+| T-507 | P0 | M | T-502a,T-209 | AI UI: suggestion card, AI log tab, settings (toggles, cap, which labels AI may use) | UX S2/S6 | component tests |
 | T-508 | P0 | L | T-505 | Customer agent shadow mode (would-have-replied entries, handoff policy config) | FR-7.7 (shadow); security: threat-model §8 (no acting tools; shadow only) | scenario tests |
 
 ### M6 · Engineering loop, developer platform, hardening (Epics E12–E14)

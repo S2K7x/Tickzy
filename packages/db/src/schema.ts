@@ -1,4 +1,4 @@
-import { PRIORITIES, STATUS_CATEGORIES } from "@tickzy/shared";
+import { PRIORITIES, STATUS_CATEGORIES, type Priority } from "@tickzy/shared";
 import { ROLES, type Role } from "@tickzy/shared/permissions";
 import type { BusinessSchedule } from "@tickzy/shared/sla";
 import { bigserial, bigint, boolean, customType, date, inet, integer, jsonb, pgTable, primaryKey, text, timestamp } from "drizzle-orm/pg-core";
@@ -570,7 +570,10 @@ export const aiSettings = pgTable("ai_settings", {
   updatedAt: ts("updated_at").notNull().defaultNow(),
 });
 
-/** One row per model call: ids, tokens, cost and outcome; never prompts or answers. */
+/** What triage answered and which of it was applied (T-502a, ADR-060). Labels are label ids. */
+export interface AiTriageResult { title: string | null; priority: Priority; reason: string; labels: string[]; product_area: string | null; applied: string[] }
+
+/** One row per model call: ids, tokens, cost, outcome and the answer (erased with the messages it came from); never prompts. */
 export const aiActions = pgTable("ai_actions", {
   id: text("id").primaryKey(),
   workspaceId: text("workspace_id").notNull(),
@@ -586,6 +589,8 @@ export const aiActions = pgTable("ai_actions", {
   outputTokens: integer("output_tokens").notNull().default(0),
   costNanoUsd: bigint("cost_nano_usd", { mode: "number" }).notNull(),
   latencyMs: integer("latency_ms"),
+  result: jsonb("result").$type<AiTriageResult>(),
+  untrustedSender: boolean("untrusted_sender").notNull().default(false),
   day: date("day", { mode: "string" }).notNull(),
   createdAt: ts("created_at").notNull().defaultNow(),
 });

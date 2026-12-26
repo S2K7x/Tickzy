@@ -1,6 +1,7 @@
 import { and, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { newId } from "@tickzy/shared";
 import { schema, withWorkspace, type Db, type Tx } from "@tickzy/db";
+import { forgetAiAnswers } from "../ai/answers.ts";
 import { slackFilesPrefix } from "../../lib/storage.ts";
 
 /**
@@ -61,6 +62,11 @@ export async function eraseSlackConnection(tx: Tx, workspaceId: string, connecti
       .where(and(eq(schema.messages.source, "slack"), inArray(sql`split_part(${schema.messages.externalId}, ':', 1)`, channels)))));
   }
   await tx.insert(schema.outbox).values({ workspaceId, type: "attachment.purge_requested", payload: { prefix: slackFilesPrefix(workspaceId, conn.id) } });
+
+  // What the AI answered about these messages (ADR-060).
+  if (channels.length) {
+    await forgetAiAnswers(tx, sql`SELECT id FROM messages WHERE source = 'slack' AND split_part(external_id, ':', 1) IN (${sql.join(channels.map((c) => sql`${c}`), sql`, `)})`);
+  }
 
   // Replies the team wrote in Tickzy stay; the Slack user id they were posted as (ADR-056) goes.
   if (endpoints.length) {

@@ -104,7 +104,7 @@ describe("Slack data erasure (T-310a, ADR-044)", () => {
 
   it("disconnecting starts a 30-day clock (nothing is erased yet); reconnecting the same Slack workspace stops it", async () => {
     await deliver(msg("U0HANK", "Our export to S3 keeps failing with code 7731"));
-    const [hank] = await q("SELECT m.issue_id, m.author_id FROM messages m WHERE m.body_text LIKE 'Our export%'");
+    const [hank] = await q("SELECT m.id, m.issue_id, m.author_id FROM messages m WHERE m.body_text LIKE 'Our export%'");
     hankIssue = hank.issue_id; hankContact = hank.author_id;
     const [first] = await q("SELECT external_id FROM messages WHERE id = (SELECT id FROM messages WHERE issue_id = $1 ORDER BY created_at LIMIT 1)", [hankIssue]);
     const parentTs = String(first.external_id).split(":")[1];
@@ -120,6 +120,13 @@ describe("Slack data erasure (T-310a, ADR-044)", () => {
     uiReply = (await app.inject({ method: "POST", url: `/v1/issues/${hankIssue}/messages`, headers: auth(alice, ws), payload: { body: "Fixed in 4.2, written in Tickzy", visibility: "public" } })).json().id;
     expect((await app.inject({ method: "PATCH", url: `/v1/issues/${hankIssue}`, headers: auth(alice, ws), payload: { title: "S3 export failure" } })).statusCode).toBe(200);
     connection = (await status()).connection.id;
+    // AI answers (ADR-060): one read a Slack message, the other only the email. The AI had also set a title from Slack.
+    const [mail] = await q("SELECT id FROM messages WHERE body_text = 'Following up by email'");
+    for (const [ref, reason] of [[hank.id, "Export 7731 is broken"], [mail.id, "From the email"]]) {
+      await t.owner.query("INSERT INTO ai_actions (id, workspace_id, issue_id, route, provider, model, input_refs, cost_nano_usd, day, status, result) VALUES ($1, $2, $3, 'triage', 'fake', 'm', $4, 5, current_date, 'succeeded', $5)",
+        [newId("aiAction"), ws, hankIssue, [ref], JSON.stringify({ reason })]);
+    }
+    await t.owner.query("INSERT INTO issue_events (workspace_id, issue_id, type, actor_type, data) VALUES ($1, $2, 'issue.updated', 'ai', $3)", [ws, hankIssue, JSON.stringify({ changes: { title: { from: "Our export to S3", to: "Our export fails (7731)" } } })]);
 
     await disconnect();
     const s = await status();
@@ -154,6 +161,9 @@ describe("Slack data erasure (T-310a, ADR-044)", () => {
     const history = await q("SELECT data FROM issue_events WHERE issue_id = $1 AND type = 'issue.updated'", [hankIssue]);
     expect(history[0].data.changes.title).toEqual({ from: "(removed)", to: "S3 export failure" });
     expect(JSON.stringify(await q("SELECT data FROM issue_events WHERE issue_id = $1", [hankIssue]))).not.toContain("Our export");
+    expect(history.at(-1).data.changes.title).toEqual({ from: "(removed)", to: "(removed)" }); // the AI's title came from Slack
+    // What the AI answered about Slack messages is gone, the record of the call stays; the answer about the email stays.
+    expect((await q("SELECT result, status, cost_nano_usd::int AS cost FROM ai_actions WHERE issue_id = $1 ORDER BY id", [hankIssue]))).toEqual([{ result: null, status: "succeeded", cost: 5 }, { result: { reason: "From the email" }, status: "succeeded", cost: 5 }]);
     // Hank came from Slack only: nameless, no identities left. Lisa existed before: keeps her name and email, loses the Slack link.
     expect((await q("SELECT name FROM contacts WHERE id = $1", [hankContact]))[0].name).toBe("");
     expect(await q("SELECT kind FROM contact_identities WHERE contact_id = $1", [hankContact])).toEqual([]);

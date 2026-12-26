@@ -170,8 +170,10 @@ describe("gateway", () => {
     let release!: () => void;
     const gate = new Promise<void>((r) => { release = r; });
     const { provider, gateway } = gatewayWith(async () => { await gate; return {}; });
-    const calls = Array.from({ length: 8 }, () => gateway.complete(ask({ route: "draft" })));
-    await expect.poll(async () => (await Promise.race([Promise.all(calls.slice()).then(() => 0), new Promise<number>((r) => setTimeout(() => r(provider.requests.length), 50))]))).toBe(3);
+    let decided = 0;
+    const calls = Array.from({ length: 8 }, () => gateway.complete(ask({ route: "draft" })).finally(() => { decided++; }));
+    // Three are held at the provider and the other five already refused, before any answer frees money again.
+    await expect.poll(() => [provider.requests.length, decided], { timeout: 10_000 }).toEqual([3, 5]);
     expect(await spent()).toBeLessThanOrEqual(0.3e9);
     release();
     const results = await Promise.all(calls);
