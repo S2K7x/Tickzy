@@ -59,11 +59,18 @@ const ingest = createIngestRegistry([
     : []),
   ...(slackApi && vault && config.SLACK_SIGNING_SECRET ? [slackEventsChannel({ signingSecret: config.SLACK_SIGNING_SECRET, api: slackApi, vault, storage: fileStore !== null })] : []),
 ]);
+// LLM gateway (ADR-059). Background jobs can wait a minute and try again; somebody who asked is watching, so requests
+// give up sooner.
+const aiGateway = (opts?: { timeoutMs: number; maxRetries: number }) => {
+  const provider = createModelProvider(config, opts);
+  return provider ? createAiGateway({ db: database.db, provider, maxMonthlyCapUsd: config.AI_MAX_MONTHLY_CAP_USD, log: (msg, err) => app.log.error({ err }, msg) }) : null;
+};
 const app = await buildApp({
   config, database, email: emailTransport, channels, ingest, files: fileStore, slackApi,
   // Custom sending domains need the account token and outbound email (replies) to be useful.
   postmarkAccount: postmark && config.POSTMARK_ACCOUNT_TOKEN ? createPostmarkAccountClient({ accountToken: config.POSTMARK_ACCOUNT_TOKEN, baseUrl: config.POSTMARK_API_URL }) : null,
   suppressions: postmark,
+  ai: aiGateway({ timeoutMs: 40_000, maxRetries: 1 }),
   surfaces: { api: roleArg === "api" || roleArg === "all", ingest: roleArg === "ingest" || roleArg === "all" },
 });
 // ADR-028: without the tickzy_system role, search stays correct but scans instead of using its index.
@@ -73,7 +80,7 @@ void searchIndexAvailable(database.db).then((ok) => {
 let worker: Worker | null = null;
 
 if (roleArg === "worker" || roleArg === "all") {
-  const aiProvider = createModelProvider(config);
+  const ai = aiGateway();
   worker = await startWorker({
     database,
     queue: createPgBossQueue(config.DATABASE_URL),
@@ -85,7 +92,7 @@ if (roleArg === "worker" || roleArg === "all") {
     notifyEmail: { email: emailTransport, appOrigin: new URL(config.APP_ORIGIN).origin },
     widgetEmail: config.WIDGET_ORIGIN ? { email: emailTransport, widgetOrigin: new URL(config.WIDGET_ORIGIN).origin, ...(config.WIDGET_EMAIL_DELAY_SECONDS !== undefined ? { delayMs: config.WIDGET_EMAIL_DELAY_SECONDS * 1000 } : {}) } : null,
     // Automatic AI triage (T-502a, ADR-060); each workspace's admin decides whether AI runs at all.
-    ai: aiProvider ? { gateway: createAiGateway({ db: database.db, provider: aiProvider, maxMonthlyCapUsd: config.AI_MAX_MONTHLY_CAP_USD, log: (msg, err) => app.log.error({ err }, msg) }) } : null,
+    ai: ai ? { gateway: ai } : null,
     inboundRetentionDays: config.INBOUND_RETENTION_DAYS,
     log: (msg, err) => app.log.error({ err }, msg),
   });

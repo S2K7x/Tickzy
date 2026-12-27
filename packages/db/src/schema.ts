@@ -573,6 +573,12 @@ export const aiSettings = pgTable("ai_settings", {
 /** What triage answered and which of it was applied (T-502a, ADR-060). Labels are label ids. */
 export interface AiTriageResult { title: string | null; priority: Priority; reason: string; labels: string[]; product_area: string | null; applied: string[] }
 
+/**
+ * What the summary of a conversation says (T-503a, ADR-061). `fingerprint` identifies exactly what the model read, so an
+ * unchanged conversation is not summarised (and paid for) twice.
+ */
+export interface AiSummaryResult { text: string; open_points: string[]; messages_total: number; includes_notes: boolean; fingerprint: string }
+
 /** One row per model call: ids, tokens, cost, outcome and the answer (erased with the messages it came from); never prompts. */
 export const aiActions = pgTable("ai_actions", {
   id: text("id").primaryKey(),
@@ -589,7 +595,7 @@ export const aiActions = pgTable("ai_actions", {
   outputTokens: integer("output_tokens").notNull().default(0),
   costNanoUsd: bigint("cost_nano_usd", { mode: "number" }).notNull(),
   latencyMs: integer("latency_ms"),
-  result: jsonb("result").$type<AiTriageResult>(),
+  result: jsonb("result").$type<AiTriageResult | AiSummaryResult>(),
   untrustedSender: boolean("untrusted_sender").notNull().default(false),
   day: date("day", { mode: "string" }).notNull(),
   createdAt: ts("created_at").notNull().defaultNow(),

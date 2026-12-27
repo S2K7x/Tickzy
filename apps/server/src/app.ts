@@ -26,6 +26,7 @@ import { registerSecurityHeaders } from "./http/security-headers.ts";
 import { taxonomyRoutes } from "./modules/taxonomy/routes.ts";
 import { slaRoutes } from "./modules/sla/routes.ts";
 import { aiRoutes } from "./modules/ai/routes.ts";
+import type { AiGateway } from "./modules/ai/gateway.ts";
 import { teamsRoutes } from "./modules/teams/routes.ts";
 import { ingestRoutes } from "./modules/ingest/routes.ts";
 import type { SuppressionClient } from "./lib/postmark.ts";
@@ -69,6 +70,8 @@ export interface AppDeps {
   suppressions?: SuppressionClient | null;
   /** Attachment object storage (ADR-036); null → files are recorded as not stored. */
   files?: ObjectStore | null;
+  /** AI features a member asks for (summaries, T-503a); null → they are unavailable. */
+  ai?: AiGateway | null;
   /** Which surfaces this process serves (process roles, architecture §3). Default: both. */
   surfaces?: { api?: boolean; ingest?: boolean };
   /** Realtime revalidation interval (tests use a short one). */
@@ -76,7 +79,7 @@ export interface AppDeps {
   now?: () => number;
 }
 
-export async function buildApp({ config, database, email, rateLimitStore = new MemoryRateLimitStore(), now, channels = createDeliveryRegistry(), ingest = createIngestRegistry(), files = null, postmarkAccount = null, suppressions = null, slackApi, surfaces = {}, realtimeSweepMs }: AppDeps): Promise<FastifyInstance> {
+export async function buildApp({ config, database, email, rateLimitStore = new MemoryRateLimitStore(), now, channels = createDeliveryRegistry(), ingest = createIngestRegistry(), files = null, postmarkAccount = null, suppressions = null, slackApi, ai = null, surfaces = {}, realtimeSweepMs }: AppDeps): Promise<FastifyInstance> {
   const serveApi = surfaces.api ?? true;
   const serveIngest = surfaces.ingest ?? true;
   const app = Fastify({
@@ -165,7 +168,7 @@ export async function buildApp({ config, database, email, rateLimitStore = new M
   await app.register(taxonomyRoutes(database.db));
   await app.register(slaRoutes(database.db));
   await app.register(teamsRoutes(database.db));
-  await app.register(aiRoutes(database.db, { configured: (config.AI_PROVIDER ?? "none") !== "none", maxMonthlyCapUsd: config.AI_MAX_MONTHLY_CAP_USD ?? 100 }));
+  await app.register(aiRoutes(database.db, { configured: (config.AI_PROVIDER ?? "none") !== "none", maxMonthlyCapUsd: config.AI_MAX_MONTHLY_CAP_USD ?? 100, gateway: ai }));
   await app.register(viewRoutes(database.db));
   await app.register(notificationRoutes(database.db));
   await app.register(analyticsRoutes(database.db));

@@ -23,6 +23,7 @@ import { MessageBody, shownImageIds } from "../components/MessageBody.tsx";
 import { AttachmentList } from "../components/AttachmentList.tsx";
 import { MergeIssuesDialog } from "../components/MergeIssuesDialog.tsx";
 import { SplitIssueDialog } from "../components/SplitIssueDialog.tsx";
+import { SummaryCard } from "../components/SummaryCard.tsx";
 import { can, type Role } from "@tickzy/shared/permissions";
 
 export interface InboxSearch extends QueueFilters { view?: ViewId; sort?: SortId; issue?: string; q?: string; saved?: string }
@@ -292,6 +293,7 @@ function IssueView({ ws, issueRef, onBack, composerRef, resolveRef }: {
           <h2 className="m-0 text-lg font-semibold leading-snug">{i.title}</h2>
         </header>
         <div className="xl:hidden"><Details issue={i} ws={ws} update={update} memberName={memberName} collapsible /></div>
+        <SummaryCard key={issueRef} ws={ws} issueRef={issueRef} messages={(timeline.data?.data ?? []).filter((x) => x.kind === "message").length} canAsk={!!current && can(current.role as Role, "issues:reply")} />
         {/* Focusable: a long timeline scrolls here and keyboard users must be able to scroll it (WCAG 2.1.1). */}
         <ol aria-label="Timeline" tabIndex={0} className="m-0 flex min-h-0 flex-1 list-none flex-col gap-3 overflow-y-auto px-4 py-4 outline-none focus-visible:ring-2 focus-visible:ring-primary md:px-6">
           {timeline.isPending && <li role="status" className="text-sm text-muted">Loading conversation…</li>}

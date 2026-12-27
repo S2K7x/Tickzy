@@ -10,7 +10,8 @@ import { recordInboundMessage, type InboundMessage } from "../messages/inbound.t
 import { createFakeProvider } from "./fake.ts";
 import { AUTOMATIC_LIMITS, createAiGateway } from "./gateway.ts";
 import { ModelProviderError, type ModelRequest } from "./provider.ts";
-import { clip, isUntrusted, runTriage, TRIAGE_DELAY_MS, TRIAGE_INSTRUCTIONS } from "./triage.ts";
+import { clip } from "./text.ts";
+import { isUntrusted, runTriage, TRIAGE_DELAY_MS, TRIAGE_INSTRUCTIONS } from "./triage.ts";
 import { ROUTES } from "./models.ts";
 
 /** AI triage (T-502a, FR-7.1, ADR-060; threat model §8). */

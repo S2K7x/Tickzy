@@ -255,6 +255,30 @@ export function useCreateIssue(ws: string | null) {
   });
 }
 
+/** The AI summary of a conversation (T-503a, ADR-061): for the team only, it can contain internal notes. */
+export interface IssueSummary {
+  available: boolean;
+  summary: { id: string; text: string; open_points: string[]; created_at: string; messages_read: number; messages_total: number; includes_notes: boolean; up_to_date: boolean } | null;
+}
+const summaryKey = (ws: string | null, ref: string) => [...issuesKey(ws), "summary", ref];
+export function useIssueSummary(ws: string | null, ref: string) {
+  return useQuery({
+    queryKey: summaryKey(ws, ref),
+    queryFn: () => api<IssueSummary>(`/v1/issues/${encodeURIComponent(ref)}/ai/summary`, { workspaceId: ws }),
+    enabled: !!ws,
+    refetchInterval: pollUnlessLive(REFRESH_MS),
+  });
+}
+export function useSummarise(ws: string | null, ref: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: () => api<IssueSummary>(`/v1/issues/${encodeURIComponent(ref)}/ai/summary`, { method: "POST", workspaceId: ws }),
+    // An older read still under way must not replace the new summary.
+    onSuccess: async (data) => { await qc.cancelQueries({ queryKey: summaryKey(ws, ref) }); qc.setQueryData(summaryKey(ws, ref), data); },
+    onError: () => qc.invalidateQueries({ queryKey: summaryKey(ws, ref) }),
+  });
+}
+
 /** A Slack thread grouped on an issue; `stays` says why it cannot become its own issue (null = it can, ADR-054). */
 export interface IssueThread { message_id: string; author: string | null; text: string; created_at: string; messages: number; stays: "first" | "started_elsewhere" | "deleted" | null }
 export function useIssueThreads(ws: string | null, ref: string) {

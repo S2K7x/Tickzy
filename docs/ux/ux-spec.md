@@ -96,6 +96,8 @@ _Built (T-406a): **Performance** section below the design-v2 KPI strip — heade
 - **Details pane:** account card (tier, ARR, owner, open issues, plan/region from context cards), SLA timers with bars, properties (status, priority, assignee, team, product area with AI badge, labels, custom fields), engineering links (create/link Linear/Jira; status), similar issues, requester & participants.
 - States: no selection (keyboard hint), loading, delivery failed (inline retry: "Send again", and for a blocked email address "Unblock address" for admins — built, T-303b-2b), conversation locked/closed, AI disabled.
 
+_Built (T-503a): **AI summary** card between the header and the timeline — "Summarize" from three messages on; then text, "Still open" list, what it was written from, Hide/Show; "the conversation has changed since" + Update. Nothing is shown while AI summaries are off; collaborators read but cannot ask._
+
 ### S3 Issue full page (`/issues/:key`)
 Same as panes 2+3 at full width; shareable URL; print view.
 
