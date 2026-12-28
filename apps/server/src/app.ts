@@ -26,6 +26,7 @@ import { registerSecurityHeaders } from "./http/security-headers.ts";
 import { taxonomyRoutes } from "./modules/taxonomy/routes.ts";
 import { slaRoutes } from "./modules/sla/routes.ts";
 import { aiRoutes } from "./modules/ai/routes.ts";
+import { knowledgeRoutes } from "./modules/knowledge/routes.ts";
 import type { AiGateway } from "./modules/ai/gateway.ts";
 import { teamsRoutes } from "./modules/teams/routes.ts";
 import { ingestRoutes } from "./modules/ingest/routes.ts";
@@ -169,6 +170,7 @@ export async function buildApp({ config, database, email, rateLimitStore = new M
   await app.register(slaRoutes(database.db));
   await app.register(teamsRoutes(database.db));
   await app.register(aiRoutes(database.db, { configured: (config.AI_PROVIDER ?? "none") !== "none", maxMonthlyCapUsd: config.AI_MAX_MONTHLY_CAP_USD ?? 100, gateway: ai }));
+  await app.register(knowledgeRoutes(database.db));
   await app.register(viewRoutes(database.db));
   await app.register(notificationRoutes(database.db));
   await app.register(analyticsRoutes(database.db));

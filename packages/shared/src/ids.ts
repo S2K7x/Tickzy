@@ -36,6 +36,10 @@ export const ID_PREFIXES = {
   notification: "ntf",
   memberSlackAccount: "msa",
   aiAction: "aia",
+  knowledgeSource: "kns",
+  knowledgeDocument: "knd",
+  knowledgeChunk: "knc",
+  knowledgeSync: "knr",
   request: "req",
 } as const;
 

@@ -130,7 +130,8 @@ Workflow = versioned JSON definition `{trigger, conditions(tree), steps[]}`; ste
 - **Routes (initial):** `triage` (small model, structured output), `summary`, `draft_reply` (balanced model, citations), `segment_match`, `investigate` (advanced, tools; v2), `judge` (backtest grading).
 - **Pipeline for drafts:** context builder (last 30 msgs, ≤2k chars each, account JSON) → query rewrite → hybrid retrieval (FTS + pgvector) → rerank (provider API) → generate with citations (structured output) → validator (citation coverage, no internal-only content in customer reply) → store `ai_drafts` + `ai_actions`.
 - **Agent safety (GA customer agent):** Plain-style handoff policy as versioned config; budgets (6 steps, 45 s); shadow mode; risk-classed tools with approvals.
-- **Knowledge index:** `knowledge_chunks(embedding vector(1024))` HNSW index, `tsvector` GIN; filtered by `workspace_id` + `visibility`. Embeddings via provider API (Voyage/OpenAI) behind interface; model name stored per chunk to allow re-embedding.
+- **Knowledge sources** (`modules/knowledge`) ✅ websites (T-504a, ADR-063): crawl through `safeFetch` → main text → passages in `knowledge_chunks`.
+- **Knowledge index** (not built yet: T-504e, T-505): `knowledge_chunks(embedding vector(1024))` HNSW index, `tsvector` GIN; filtered by `workspace_id` + the source's `visibility`. Embeddings via provider API (Voyage/OpenAI) behind interface; model name stored per chunk to allow re-embedding.
 - Local dev & CI use a deterministic **fake provider** so tests never call paid APIs.
 
 ## 10. Performance & scalability targets

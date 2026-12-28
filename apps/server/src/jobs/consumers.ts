@@ -5,6 +5,7 @@ import type { DeliveryRegistry } from "../modules/messages/delivery.ts";
 import type { AiGateway } from "../modules/ai/gateway.ts";
 import { runTriage, TRIAGE_DELAY_MS } from "../modules/ai/triage.ts";
 import { AUTO_SUMMARY, autoSummaryDue, runAutoSummary } from "../modules/ai/summary.ts";
+import { syncSource } from "../modules/knowledge/sync.ts";
 import { deliverPendingMessage } from "../modules/messages/service.ts";
 import { createIngestRegistry, type IngestRegistry } from "../modules/ingest/channel.ts";
 import { processInboundEvent } from "../modules/ingest/processor.ts";
@@ -41,6 +42,7 @@ export const AI_TRIAGE_QUEUE = "ai-triage";
 export const AI_TRIAGE_RUN_QUEUE = "ai-triage-run";
 export const AI_SUMMARY_QUEUE = "ai-summary";
 export const AI_SUMMARY_RUN_QUEUE = "ai-summary-run";
+export const KNOWLEDGE_SYNC_QUEUE = "knowledge-sync";
 export const WIDGET_REPLY_QUEUE = "widget-reply";
 export const WIDGET_NOTIFY_QUEUE = "widget-notify";
 export const NOTIFY_QUEUE = "notify";
@@ -64,6 +66,7 @@ export function registerConsumers(deps: { database: Database; queue: JobQueue; c
     .subscribe("issue.created", SLACK_TRIAGE_QUEUE)
     .subscribe("issue.created", AI_TRIAGE_QUEUE)
     .subscribe("message.created", AI_SUMMARY_QUEUE)
+    .subscribe("knowledge.sync_requested", KNOWLEDGE_SYNC_QUEUE)
     .subscribe("message.delivered", WIDGET_REPLY_QUEUE)
     .subscribe("sla.warning", NOTIFY_QUEUE)
     .subscribe("sla.breached", NOTIFY_QUEUE)
@@ -131,6 +134,12 @@ export function registerConsumers(deps: { database: Database; queue: JobQueue; c
         // The queue tries again with backoff; the gateway's limit per issue ends it.
         if (res.status === "skipped" && res.retry) throw new Error(`AI summary will be tried again: ${res.reason}`);
       }, { concurrency: 2 });
+      // T-504a: read a knowledge source's website (ADR-063). Few at a time: each may take minutes, and together they
+      // must not become a burden on anybody's site.
+      await deps.queue.work<OutboxJob>(KNOWLEDGE_SYNC_QUEUE, async (job) => {
+        await syncSource({ db: deps.database.db, log: deps.log },
+          { workspaceId: job.data.workspace_id, sourceId: String(job.data.payload.source_id), syncId: String(job.data.payload.sync_id), finalAttempt: job.retryCount >= QUEUE_RETRY_LIMIT });
+      }, { concurrency: 3 });
       // T-308c: a delivered team reply in a widget chat → check a few minutes later whether the visitor saw it; if not,
       // email it to their host-verified address (ADR-043). Without a widget origin (no unsubscribe link): nothing.
       await deps.queue.work<OutboxJob>(WIDGET_REPLY_QUEUE, async (job) => {

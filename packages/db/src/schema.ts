@@ -611,3 +611,52 @@ export const aiUsageDaily = pgTable("ai_usage_daily", {
   outputTokens: bigint("output_tokens", { mode: "number" }).notNull().default(0),
   costNanoUsd: bigint("cost_nano_usd", { mode: "number" }).notNull().default(0),
 }, (t) => [primaryKey({ columns: [t.workspaceId, t.day, t.route] })]);
+
+/** Knowledge sources (T-504a, 0038, ADR-063): a website, its pages, and the passages of a page. */
+export interface KnowledgeRun {
+  pages_read: number; pages_skipped: number;
+  /** Why the run ended before everything was read; null = it reached the end. */
+  stopped: "page_limit" | "time_limit" | "text_limit" | "site_unavailable" | null;
+  /** The first pages that were not read, and why. */
+  problems: { url: string; reason: string }[];
+}
+
+export const knowledgeSources = pgTable("knowledge_sources", {
+  id: text("id").primaryKey(),
+  workspaceId: text("workspace_id").notNull(),
+  kind: text("kind", { enum: ["website"] }).notNull(),
+  name: text("name").notNull(),
+  url: text("url").notNull(),
+  visibility: text("visibility", { enum: ["public", "internal"] }).notNull().default("public"),
+  status: text("status", { enum: ["pending", "syncing", "ready", "failed"] }).notNull().default("pending"),
+  syncId: text("sync_id").notNull(),
+  syncChangedAt: ts("sync_changed_at").notNull().defaultNow(),
+  error: text("error"),
+  lastSyncedAt: ts("last_synced_at"),
+  lastRun: jsonb("last_run").$type<KnowledgeRun>(),
+  createdBy: text("created_by"),
+  createdAt: ts("created_at").notNull().defaultNow(),
+  updatedAt: ts("updated_at").notNull().defaultNow(),
+});
+
+export const knowledgeDocuments = pgTable("knowledge_documents", {
+  id: text("id").primaryKey(),
+  workspaceId: text("workspace_id").notNull(),
+  sourceId: text("source_id").notNull(),
+  url: text("url").notNull(),
+  title: text("title").notNull(),
+  contentHash: text("content_hash").notNull(),
+  characters: integer("characters").notNull(),
+  syncId: text("sync_id").notNull(),
+  fetchedAt: ts("fetched_at").notNull().defaultNow(),
+  changedAt: ts("changed_at").notNull().defaultNow(),
+});
+
+export const knowledgeChunks = pgTable("knowledge_chunks", {
+  id: text("id").primaryKey(),
+  workspaceId: text("workspace_id").notNull(),
+  documentId: text("document_id").notNull(),
+  ordinal: integer("ordinal").notNull(),
+  heading: text("heading").notNull().default(""),
+  text: text("text").notNull(),
+});

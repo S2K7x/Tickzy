@@ -94,9 +94,9 @@ erDiagram
 | `ai_settings` (0036) | workspace_id PK, enabled (default false; no row = off), triage_enabled, summary_enabled, draft_enabled, monthly_cap_cents (default 2000), updated_at | ADR-059 |
 | `ai_actions` (0036) | id `aia_`, workspace_id, issue_id null (composite FK, SET NULL), route (triage, summary, draft), requested_by null (= automatic), provider, model, input_refs text[] (record ids only), status (running, succeeded, refused, invalid_output, failed), error_code, input_tokens, output_tokens, cost_nano_usd bigint (worst case while running), latency_ms, day, created_at | no prompts; no DELETE, UPDATE only on outcome columns. 0037 (ADR-060): `result` jsonb (the answer; cleared when a message in `input_refs` is erased), `untrusted_sender`; partial index on automatic runs per day. For summaries (ADR-061): `{text, open_points, messages_total, includes_notes, fingerprint}`. Sources and accepted come with T-505 |
 | `ai_usage_daily` (0036) | PK (workspace_id, day UTC, route), calls, input_tokens, output_tokens, cost_nano_usd (includes the worst case of running calls) | the spend cap is checked against its month sum |
-| `knowledge_sources` | id, workspace_id, kind(url_crawl,manual,issue_history), config, status, visibility(public,internal) |
-| `knowledge_documents` | id, workspace_id, source_id, title, url, content_hash, updated_at |
-| `knowledge_chunks` | id, workspace_id, document_id, ordinal, text, tsv tsvector, embedding vector(1024), embed_model, visibility, source_provenance | HNSW(embedding vector_cosine_ops); GIN(tsv) |
+| `knowledge_sources` (0038) | id `kns_`, workspace_id, kind (website; manual and issue_history with T-504d), name, url, visibility (public, internal), status (pending, syncing, ready, failed), sync_id (the run that may write), sync_changed_at, error (our code), last_synced_at, last_run jsonb, created_by, created_at, updated_at | unique (workspace_id, url); ADR-063 |
+| `knowledge_documents` (0038) | id `knd_`, workspace_id, source_id (composite FK, cascade), url, title, content_hash, characters, sync_id (last run that read it), fetched_at, changed_at | unique (workspace_id, source_id, url) |
+| `knowledge_chunks` (0038) | id `knc_`, workspace_id, document_id (composite FK, cascade), ordinal, heading, text | replaced, never edited (no UPDATE). Visibility is the source's. To come: tsv (T-505); embedding vector(1024) and embed_model with an HNSW index (T-504e) |
 
 ### Platform (M5)
 | `webhook_endpoints` | id, workspace_id, url, secret_enc, event_types text[], enabled, failure_count |

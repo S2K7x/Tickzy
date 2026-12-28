@@ -103,8 +103,12 @@
 | T-502b | P0 | S | T-502a, **founder** (provider key) | Golden-set eval of triage: labelled example requests, run on the real model, answers recorded for CI | FR-7.1 | accuracy per field reported; recorded answers replayed in CI |
 | T-503a ✅ | P0 | M | T-501a | Conversation summary on request: API, stored answer, card in the inbox | FR-7.2; ADR-061; threat-model §8 | done 2026-12-27: 19 server + 5 web tests, 31 mutants, browser check against a stand-in for the Anthropic API |
 | T-503b ✅ | P0 | S | T-503a | Summaries made automatically for long conversations (worker; within the limits on automatic runs, ADR-060) | FR-7.2; ADR-062; threat-model §8 | done 2026-12-28: 9 server tests, 22 mutants, browser check with the real worker |
-| T-504 | P0 | L | T-201 | Knowledge sources: URL crawler (sitemap, robots), chunking, embeddings, pgvector (requires pgvector-enabled Postgres) | FR-8.1 | integration (pgvector in CI image) |
-| T-505 | P0 | L | T-504,T-501a | Hybrid retrieval + rerank + draft replies with citations + validator | FR-7.3, FR-8.2; security: threat-model §8 (untrusted content in data position SEC-11, tenant-scoped retrieval, validator blocks internal-only content) | retrieval eval; validator unit tests |
+| T-504a ✅ | P0 | M | T-111, T-009 | Knowledge sources, websites (server): crawler (sitemap, robots, limits), page → text → passages, sync job, API | FR-8.1; ADR-063; threat-model §7, §8 | done 2026-12-28: 77 tests, 48 mutants, real server and worker against a public documentation site |
+| T-504b | P0 | M | T-504a | Knowledge screen: add a website, sync status and problems, pages read, visibility, remove | UX S8 | component tests + browser check |
+| T-504c | P0 | S | T-504a | Sources read again by themselves (daily) | FR-8.1 | worker tests |
+| T-504d | P0 | M | T-504b | Manual articles, and resolved issues as a source (opt-in; no internal notes unless the source is internal; covered by the erasures) | FR-8.1; threat-model §8 | integration tests |
+| T-504e | P0 | M | T-504a, **founder** (embeddings provider) | Embeddings per passage and pgvector (CI image and local Postgres need the extension) | ADR-014, ADR-063 | integration (pgvector in CI image) |
+| T-505 | P0 | L | T-504a–e,T-501a | Hybrid retrieval + rerank + draft replies with citations + validator | FR-7.3, FR-8.2; security: threat-model §8 (untrusted content in data position SEC-11, tenant-scoped retrieval, validator blocks internal-only content) | retrieval eval; validator unit tests |
 | T-506 | P0 | M | T-505 | Similar issues | FR-7.4 | |
 | T-507 | P0 | M | T-502a,T-209 | AI UI: suggestion card, AI log tab, settings (toggles, cap, which labels AI may use) | UX S2/S6 | component tests |
 | T-508 | P0 | L | T-505 | Customer agent shadow mode (would-have-replied entries, handoff policy config) | FR-7.7 (shadow); security: threat-model §8 (no acting tools; shadow only) | scenario tests |
