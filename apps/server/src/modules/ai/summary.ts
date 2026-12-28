@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { and, asc, desc, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
-import { AppError } from "@tickzy/shared";
+import { AppError, isOpen } from "@tickzy/shared";
 import { schema, withWorkspace, type AiSummaryResult, type Db, type Tx } from "@tickzy/db";
 import type { MemberContext } from "../../http/auth.ts";
 import { resolveIssueRef } from "../issues/service.ts";
@@ -9,6 +9,7 @@ import { authorName } from "../messages/service.ts";
 import type { AiFailure, AiGateway } from "./gateway.ts";
 import { redactSecrets } from "./redact.ts";
 import { clip, line, size } from "./text.ts";
+import { isUntrusted } from "./triage.ts";
 
 /**
  * Conversation summaries for the team (T-503a, FR-7.2, ADR-061): what happened so far and what is still open, so that a
@@ -28,6 +29,12 @@ export const SUMMARY_LIMITS = {
   points: 5,
   pointChars: 240,
 };
+
+/**
+ * Summaries nobody asked for (T-503b, ADR-062): from `messages` on, and again each time the conversation is `growth` times
+ * as long as at its last summary, once nobody has written for `quietMs`. The gateway's limits on automatic runs apply.
+ */
+export const AUTO_SUMMARY = { messages: 15, growth: 2, quietMs: 60_000 };
 
 export const SUMMARY_INSTRUCTIONS = `You help a B2B customer support team catch up on one support conversation. The documents are its messages, oldest first. The label says who wrote a message:
 
@@ -142,6 +149,29 @@ const toDto = (s: { action: Action; result: AiSummaryResult }, upToDate: boolean
   },
 });
 
+async function switchedOn(tx: Tx): Promise<boolean> {
+  const [s] = await tx.select({ enabled: schema.aiSettings.enabled, summary: schema.aiSettings.summaryEnabled }).from(schema.aiSettings);
+  return !!s?.enabled && s.summary;
+}
+
+/** Keeps an answer, or returns null if a message was deleted, erased, edited or moved while the model was reading: it may repeat what is gone. */
+async function store(tx: Tx, o: { workspaceId: string; issueId: string; actionId: string; material: Material; answer: z.infer<typeof Answer> }): Promise<{ action: Action; result: AiSummaryResult } | null> {
+  const { material } = o;
+  const now = new Map((await tx.select({ id: schema.messages.id, editedAt: schema.messages.editedAt }).from(schema.messages)
+    .where(and(inArray(schema.messages.id, material.read.map((m) => m.id)), eq(schema.messages.issueId, o.issueId), isNull(schema.messages.deletedAt)))
+    .orderBy(asc(schema.messages.id)).for("share")).map((m) => [m.id, m.editedAt?.getTime()]));
+  if (!material.read.every((m) => now.has(m.id) && now.get(m.id) === m.editedAt?.getTime())) return null;
+  const result: AiSummaryResult = {
+    text: line(o.answer.summary, SUMMARY_LIMITS.textChars),
+    open_points: o.answer.open_points.map((p) => line(p, SUMMARY_LIMITS.pointChars)).filter(Boolean).slice(0, SUMMARY_LIMITS.points),
+    messages_total: material.total, includes_notes: material.includesNotes, fingerprint: material.fingerprint,
+  };
+  const [action] = await tx.update(schema.aiActions).set({ result }).where(eq(schema.aiActions.id, o.actionId)).returning();
+  // Everybody who has the issue open sees the new summary (realtime).
+  await tx.insert(schema.outbox).values({ workspaceId: o.workspaceId, type: "issue.updated", payload: { issue_id: o.issueId, fields: ["ai_summary"] } });
+  return { action: action!, result };
+}
+
 const WHY: Record<AiFailure, string> = {
   not_configured: "AI is not available on this server yet",
   disabled: "AI summaries are turned off for this workspace",
@@ -154,16 +184,11 @@ const WHY: Record<AiFailure, string> = {
 };
 
 export function createSummaryService(db: Db, ai: AiGateway | null) {
-  const switchedOn = async (tx: Tx) => {
-    if (!ai) return false;
-    const [s] = await tx.select({ enabled: schema.aiSettings.enabled, summary: schema.aiSettings.summaryEnabled }).from(schema.aiSettings);
-    return !!s?.enabled && s.summary;
-  };
   return {
     /** The stored summary. With AI switched off there is none, also not an older one. */
     get: (ctx: MemberContext, ref: string): Promise<Dto> => withWorkspace(db, ctx, async (tx) => {
       const issue = await resolveIssueRef(tx, ref);
-      if (!(await switchedOn(tx))) return { available: false, summary: null };
+      if (!ai || !(await switchedOn(tx))) return { available: false, summary: null };
       const found = await latest(tx, issue.id);
       if (!found) return { available: true, summary: null };
       return toDto(found, (await gather(tx, issue.id))?.fingerprint === found.result.fingerprint);
@@ -172,7 +197,7 @@ export function createSummaryService(db: Db, ai: AiGateway | null) {
     async create(ctx: MemberContext, ref: string): Promise<Dto> {
       const before = await withWorkspace(db, ctx, async (tx) => {
         const issue = await resolveIssueRef(tx, ref);
-        if (!(await switchedOn(tx))) throw new AppError("conflict", WHY[ai ? "disabled" : "not_configured"]);
+        if (!ai || !(await switchedOn(tx))) throw new AppError("conflict", WHY[ai ? "disabled" : "not_configured"]);
         const material = await gather(tx, issue.id);
         if (!material) throw new AppError("conflict", "There are no messages to summarise yet");
         const found = await latest(tx, issue.id);
@@ -186,25 +211,58 @@ export function createSummaryService(db: Db, ai: AiGateway | null) {
         issueId, requestedBy: ctx.actor.id, inputRefs: material.read.map((m) => m.id),
       });
       if (!res.ok) throw new AppError("conflict", WHY[res.reason]);
-      const text = line(res.output.summary, SUMMARY_LIMITS.textChars);
-      if (!text) throw new AppError("conflict", WHY.invalid_output);
+      if (!line(res.output.summary, SUMMARY_LIMITS.textChars)) throw new AppError("conflict", WHY.invalid_output);
 
       return withWorkspace(db, ctx, async (tx) => {
-        // A message deleted, erased, edited or moved while the model was reading: the answer may repeat what is gone.
-        const now = new Map((await tx.select({ id: schema.messages.id, editedAt: schema.messages.editedAt }).from(schema.messages)
-          .where(and(inArray(schema.messages.id, material.read.map((m) => m.id)), eq(schema.messages.issueId, issueId), isNull(schema.messages.deletedAt)))
-          .orderBy(asc(schema.messages.id)).for("share")).map((m) => [m.id, m.editedAt?.getTime()]));
-        if (!material.read.every((m) => now.has(m.id) && now.get(m.id) === m.editedAt?.getTime())) {
-          throw new AppError("conflict", "The conversation changed in the meantime. Try again.");
-        }
-        const result: AiSummaryResult = {
-          text, open_points: res.output.open_points.map((p) => line(p, SUMMARY_LIMITS.pointChars)).filter(Boolean).slice(0, SUMMARY_LIMITS.points),
-          messages_total: material.total, includes_notes: material.includesNotes, fingerprint: material.fingerprint,
-        };
-        const [action] = await tx.update(schema.aiActions).set({ result }).where(eq(schema.aiActions.id, res.actionId)).returning();
+        const kept = await store(tx, { workspaceId: ctx.workspaceId, issueId, actionId: res.actionId, material, answer: res.output });
+        if (!kept) throw new AppError("conflict", "The conversation changed in the meantime. Try again.");
         // New messages can have arrived meanwhile.
-        return toDto({ action: action!, result }, (await gather(tx, issueId))?.fingerprint === material.fingerprint);
+        return toDto(kept, (await gather(tx, issueId))?.fingerprint === material.fingerprint);
       });
     },
   };
+}
+
+/** The issue whose conversation this message made long enough for a summary, or null when none is due (now). */
+async function dueIssue(tx: Tx, messageId: string): Promise<string | null> {
+  const m = schema.messages;
+  if (!(await switchedOn(tx))) return null;
+  // The issue the message is on now: it can have been split or merged since.
+  const [row] = await tx.select({ issueId: schema.issues.id, category: schema.issues.statusCategory }).from(m)
+    .innerJoin(schema.issues, eq(schema.issues.id, m.issueId)).where(eq(m.id, messageId));
+  if (!row || !isOpen(row.category)) return null;
+  const [{ total, newer } = { total: 0, newer: 0 }] = await tx.select({
+    total: sql<number>`count(*)::int`,
+    newer: sql<number>`(count(*) FILTER (WHERE ${m.id} > ${messageId}))::int`,
+  }).from(m).where(readable(row.issueId));
+  // Somebody wrote after this message (ids are in order of arrival): the check for that later message decides.
+  if (total < AUTO_SUMMARY.messages || newer > 0) return null;
+  const last = await latest(tx, row.issueId);
+  return !last || total >= last.result.messages_total * AUTO_SUMMARY.growth ? row.issueId : null;
+}
+
+/** Asked right after every message, so that jobs are only queued for conversations that may need a summary. */
+export const autoSummaryDue = (db: Db, job: { workspaceId: string; messageId: string }): Promise<boolean> =>
+  withWorkspace(db, { workspaceId: job.workspaceId }, async (tx) => (await dueIssue(tx, job.messageId)) !== null);
+
+export type AutoSummaryOutcome = { status: "written" } | { status: "skipped"; reason: AiFailure | "not_due" | "changed"; retry: boolean };
+
+/** Writes the summary if it is still due: the quiet time after the message has passed (T-503b, ADR-062). */
+export async function runAutoSummary(deps: { db: Db; ai: AiGateway }, job: { workspaceId: string; messageId: string }): Promise<AutoSummaryOutcome> {
+  const ctx = { workspaceId: job.workspaceId };
+  const before = await withWorkspace(deps.db, ctx, async (tx) => {
+    const issueId = await dueIssue(tx, job.messageId);
+    const material = issueId ? await gather(tx, issueId) : null;
+    return issueId && material ? { issueId, material } : null;
+  });
+  if (!before) return { status: "skipped", reason: "not_due", retry: false };
+  const { issueId, material } = before;
+  const res = await deps.ai.complete({
+    workspaceId: job.workspaceId, route: "summary", instructions: SUMMARY_INSTRUCTIONS, data: material.data, schema: Answer,
+    issueId, inputRefs: material.read.map((m) => m.id), untrustedSender: material.read.some((m) => m.direction === "in" && isUntrusted(m)),
+  });
+  if (!res.ok) return { status: "skipped", reason: res.reason, retry: res.retryable };
+  if (!line(res.output.summary, SUMMARY_LIMITS.textChars)) return { status: "skipped", reason: "invalid_output", retry: false };
+  const kept = await withWorkspace(deps.db, ctx, (tx) => store(tx, { workspaceId: job.workspaceId, issueId, actionId: res.actionId, material, answer: res.output }));
+  return kept ? { status: "written" } : { status: "skipped", reason: "changed", retry: true };
 }

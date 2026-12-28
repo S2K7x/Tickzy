@@ -5,11 +5,14 @@ import { buildApp } from "../../app.ts";
 import { MemoryEmailTransport } from "../../lib/email.ts";
 import { auth, setupTestApp, testConfig } from "../../test-helpers.ts";
 import { recordInboundMessage, type InboundMessage } from "../messages/inbound.ts";
+import { AI_SUMMARY_QUEUE, AI_SUMMARY_RUN_QUEUE, registerConsumers, type OutboxJob } from "../../jobs/consumers.ts";
+import type { JobHandler, JobQueue } from "../../jobs/queue.ts";
+import { changeStatus } from "../issues/domain.ts";
 import { forgetAiAnswers } from "./answers.ts";
 import { createFakeProvider } from "./fake.ts";
-import { createAiGateway } from "./gateway.ts";
+import { AUTOMATIC_LIMITS, createAiGateway } from "./gateway.ts";
 import { ModelProviderError, type ModelRequest, type ModelResponse } from "./provider.ts";
-import { labelOf, SUMMARY_INSTRUCTIONS, SUMMARY_LIMITS } from "./summary.ts";
+import { AUTO_SUMMARY, autoSummaryDue, labelOf, runAutoSummary, SUMMARY_INSTRUCTIONS, SUMMARY_LIMITS } from "./summary.ts";
 import { ROUTES } from "./models.ts";
 import { sql } from "drizzle-orm";
 
@@ -285,5 +288,142 @@ describe("who and when", () => {
     const l = (direction: "in" | "out", visibility: "public" | "internal", deliveryState: "failed" | "sent" | null = null) => labelOf({ direction, visibility, deliveryState });
     expect([l("in", "public"), l("out", "internal"), l("out", "public", "sent"), l("out", "public", "failed"), l("out", "public")])
       .toEqual(["customer message", "internal note", "team reply", "team reply, not delivered", "team reply"]);
+  });
+});
+
+/** Summaries nobody asked for (T-503b, ADR-062). */
+describe("long conversations are summarised automatically", () => {
+  const gateway = (limits = AUTOMATIC_LIMITS) => createAiGateway({ db: t.database.db, provider, maxMonthlyCapUsd: 100, limits, log: () => undefined });
+  const run = (messageId: string, limits = AUTOMATIC_LIMITS, w = ws) => runAutoSummary({ db: t.database.db, ai: gateway(limits) }, { workspaceId: w, messageId });
+  const due = (messageId: string, w = ws) => autoSummaryDue(t.database.db, { workspaceId: w, messageId });
+  const notDue = { status: "skipped", reason: "not_due", retry: false };
+  /** A conversation of `count` messages; `last` is the latest. */
+  const conversation = async (count: number, over: Partial<InboundMessage> = {}) => {
+    const { issueId, messageId } = await write("Export fails", over);
+    if (count > 2) await fill(issueId, count - 2);
+    return { issueId, messageId, last: count > 1 ? await say(issueId, "The latest", "internal") : messageId };
+  };
+
+  it("from the threshold on, as a run nobody asked for, shown like any other summary and announced to open screens", async () => {
+    expect(AUTO_SUMMARY).toEqual({ messages: 15, growth: 2, quietMs: 60_000 }); // ADR-062: changing these changes what a workspace pays
+    const short = await conversation(AUTO_SUMMARY.messages - 1);
+    expect(await due(short.last)).toBe(false);
+    expect(await run(short.last)).toEqual(notDue);
+    const next = await say(short.issueId, "One more", "public");
+    expect(await due(next)).toBe(true);
+    await q("DELETE FROM outbox");
+    expect(await run(next)).toEqual({ status: "written" });
+    expect((await stored(short.issueId, carl)).summary).toMatchObject({ messages_read: AUTO_SUMMARY.messages, messages_total: AUTO_SUMMARY.messages, includes_notes: true, up_to_date: true });
+    expect(await q("SELECT requested_by, untrusted_sender, status FROM ai_actions")).toEqual([{ requested_by: null, untrusted_sender: false, status: "succeeded" }]);
+    expect(await q("SELECT type, payload FROM outbox")).toEqual([{ type: "issue.updated", payload: { issue_id: short.issueId, fields: ["ai_summary"] } }]);
+    expect(await run(next)).toEqual(notDue); // delivered twice
+    expect(provider.requests).toHaveLength(1);
+  });
+
+  it("again only when the conversation is twice as long as at its last summary, whoever asked for that one", async () => {
+    const { issueId } = await conversation(8);
+    await summarise(issueId);
+    await fill(issueId, 6);
+    expect(await due(await say(issueId, "15th", "internal"))).toBe(false);
+    const at16 = await say(issueId, "16th", "internal");
+    expect(await run(at16)).toEqual({ status: "written" });
+    await fill(issueId, 14);
+    expect(await due(await say(issueId, "31st", "internal"))).toBe(false);
+    expect(await run(await say(issueId, "32nd", "internal"))).toEqual({ status: "written" });
+    expect((await stored(issueId)).summary.messages_total).toBe(32);
+  });
+
+  it("waits until nobody writes: only the latest message's check runs; automatic replies do not count", async () => {
+    const { issueId, last } = await conversation(20);
+    const later = await say(issueId, "And another", "internal");
+    expect(await run(last)).toEqual(notDue);
+    await q("UPDATE messages SET meta = '{\"automated\": true}' WHERE id = $1", [later]);
+    expect(await run(last)).toEqual({ status: "written" });
+  });
+
+  it("automatic replies and spam do not make a conversation long", async () => {
+    const { issueId, last } = await conversation(20);
+    await q("UPDATE messages SET meta = '{\"automated\": true}' WHERE issue_id = $1 AND author_type = 'system'", [issueId]);
+    expect(await due(last)).toBe(false);
+  });
+
+  it("not for resolved issues, switched-off summaries, messages without an issue, or from another workspace", async () => {
+    const { issueId, last } = await conversation(20);
+    expect(await due(last, otherWs)).toBe(false);
+    for (const off of ["enabled = false", "enabled = true, summary_enabled = false"]) {
+      await q(`UPDATE ai_settings SET ${off}`);
+      expect(await due(last), off).toBe(false);
+    }
+    await q("DELETE FROM ai_settings WHERE workspace_id = $1", [ws]);
+    expect(await due(last)).toBe(false);
+    await q("INSERT INTO ai_settings (workspace_id, enabled) VALUES ($1, true)", [ws]);
+    expect(await due(last)).toBe(true);
+    await withWorkspace(t.database.db, { workspaceId: ws }, (tx) => changeStatus(tx, ws, { type: "user", id: alice }, issueId, { category: "resolved" }));
+    expect(await run(last)).toEqual(notDue);
+    const other = await conversation(20);
+    await q("UPDATE messages SET issue_id = NULL WHERE id = $1", [other.last]);
+    expect(await due(other.last)).toBe(false);
+    expect(provider.requests).toHaveLength(0);
+  });
+
+  it("stops at the limit per issue; members can still ask", async () => {
+    const { issueId, last } = await conversation(20);
+    respond = () => { throw new ModelProviderError("provider_down", { retryable: true, billed: "no" }); };
+    for (let i = 0; i < AUTOMATIC_LIMITS.perIssue; i++) expect(await run(last)).toEqual({ status: "skipped", reason: "unavailable", retry: true });
+    respond = () => answer();
+    expect(await run(last)).toEqual({ status: "skipped", reason: "limit_reached", retry: false });
+    expect((await summarise(issueId)).statusCode).toBe(200);
+  });
+
+  it("the day's limit applies, with the small share for senders nobody vouches for", async () => {
+    const unverified = () => conversation(20, { channel: "email", sender: { kind: "email", key: `x${++n}@globex.com` } });
+    const limits = { perIssue: 3, perDay: 3, untrustedPerDay: 1 };
+    const [a, b, c, d, e] = [await unverified(), await unverified(), await conversation(20), await conversation(20), await conversation(20)];
+    expect(await run(a.last, limits)).toEqual({ status: "written" });
+    expect(await q("SELECT untrusted_sender FROM ai_actions")).toEqual([{ untrusted_sender: true }]);
+    const reached = { status: "skipped", reason: "limit_reached", retry: false };
+    expect(await run(b.last, limits)).toEqual(reached);
+    expect([await run(c.last, limits), await run(d.last, limits)]).toEqual([{ status: "written" }, { status: "written" }]);
+    expect(await run(e.last, limits)).toEqual(reached);
+  });
+
+  it("an empty answer is not kept; a message deleted while the model was reading drops the answer, and a retry reads the rest", async () => {
+    const { issueId, messageId, last } = await conversation(20);
+    respond = () => answer({ summary: " \n" });
+    expect(await run(last)).toEqual({ status: "skipped", reason: "invalid_output", retry: false });
+    respond = async () => { await q("UPDATE messages SET deleted_at = now() WHERE id = $1", [messageId]); return answer(); };
+    expect(await run(last)).toEqual({ status: "skipped", reason: "changed", retry: true });
+    expect((await stored(issueId)).summary).toBeNull();
+    respond = () => answer();
+    expect(await run(last)).toEqual({ status: "written" });
+    expect(texts().join()).not.toContain("Hank");
+  });
+
+  it("the job: queued after the quiet time only when due, once per message, and failures go back to the queue", async () => {
+    const handlers = new Map<string, JobHandler<unknown>>();
+    const sent: { queue: string; data: unknown; id?: string; startAfter?: number }[] = [];
+    const queue = { work: async (name: string, h: JobHandler<unknown>) => { handlers.set(name, h); }, send: async (name: string, data: unknown, o: { id?: string; startAfter?: number }) => { sent.push({ queue: name, data, ...o }); return "id"; } } as unknown as JobQueue;
+    const { subscriptions, start } = registerConsumers({ database: t.database, queue, channels: {} as never, ai: { gateway: gateway() }, log: () => undefined });
+    await start();
+    expect(subscriptions.queuesFor("message.created")).toContain(AI_SUMMARY_QUEUE);
+    const event = (message_id: string) => handlers.get(AI_SUMMARY_QUEUE)!({ id: "j", queue: AI_SUMMARY_QUEUE, retryCount: 0, data: { event_id: 9, workspace_id: ws, type: "message.created", payload: { message_id }, created_at: "2026-12-28T00:00:00Z" } satisfies OutboxJob });
+    await event((await conversation(3)).last);
+    expect(sent).toEqual([]);
+    const { issueId, last } = await conversation(20);
+    const before = Date.now();
+    await event(last); await event(last);
+    expect(sent).toHaveLength(2);
+    expect(sent[0]).toMatchObject({ queue: AI_SUMMARY_RUN_QUEUE, data: { workspace_id: ws, message_id: last } });
+    expect(sent[0]!.startAfter).toBeGreaterThanOrEqual(before + AUTO_SUMMARY.quietMs);
+    expect(sent[0]!.id).toMatch(/^[0-9a-f-]{36}$/);
+    expect(sent[1]!.id).toBe(sent[0]!.id); // the same job id: the queue keeps one
+    const work = () => handlers.get(AI_SUMMARY_RUN_QUEUE)!({ id: "r", queue: AI_SUMMARY_RUN_QUEUE, retryCount: 0, data: sent[0]!.data });
+    respond = () => { throw new ModelProviderError("provider_down", { retryable: true, billed: "no" }); };
+    await expect(work()).rejects.toThrow(/tried again/);
+    respond = () => answer();
+    await work();
+    expect((await stored(issueId)).summary).not.toBeNull();
+    await work();
+    expect(provider.requests).toHaveLength(2);
   });
 });

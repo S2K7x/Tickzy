@@ -4,6 +4,7 @@ import { jobIdFor, Subscriptions } from "./relay.ts";
 import type { DeliveryRegistry } from "../modules/messages/delivery.ts";
 import type { AiGateway } from "../modules/ai/gateway.ts";
 import { runTriage, TRIAGE_DELAY_MS } from "../modules/ai/triage.ts";
+import { AUTO_SUMMARY, autoSummaryDue, runAutoSummary } from "../modules/ai/summary.ts";
 import { deliverPendingMessage } from "../modules/messages/service.ts";
 import { createIngestRegistry, type IngestRegistry } from "../modules/ingest/channel.ts";
 import { processInboundEvent } from "../modules/ingest/processor.ts";
@@ -38,6 +39,8 @@ export const PURGE_FILES_QUEUE = "purge-files";
 export const SLACK_TRIAGE_QUEUE = "slack-triage";
 export const AI_TRIAGE_QUEUE = "ai-triage";
 export const AI_TRIAGE_RUN_QUEUE = "ai-triage-run";
+export const AI_SUMMARY_QUEUE = "ai-summary";
+export const AI_SUMMARY_RUN_QUEUE = "ai-summary-run";
 export const WIDGET_REPLY_QUEUE = "widget-reply";
 export const WIDGET_NOTIFY_QUEUE = "widget-notify";
 export const NOTIFY_QUEUE = "notify";
@@ -60,6 +63,7 @@ export function registerConsumers(deps: { database: Database; queue: JobQueue; c
     .subscribe("attachment.purge_requested", PURGE_FILES_QUEUE)
     .subscribe("issue.created", SLACK_TRIAGE_QUEUE)
     .subscribe("issue.created", AI_TRIAGE_QUEUE)
+    .subscribe("message.created", AI_SUMMARY_QUEUE)
     .subscribe("message.delivered", WIDGET_REPLY_QUEUE)
     .subscribe("sla.warning", NOTIFY_QUEUE)
     .subscribe("sla.breached", NOTIFY_QUEUE)
@@ -113,6 +117,19 @@ export function registerConsumers(deps: { database: Database; queue: JobQueue; c
         const res = await runTriage({ db: deps.database.db, ai: deps.ai.gateway }, { workspaceId: job.data.workspace_id, issueId: job.data.issue_id });
         // The queue tries again with backoff; the gateway's limit per issue ends it.
         if (res.status === "skipped" && res.retry) throw new Error(`AI triage will be tried again: ${res.reason}`);
+      }, { concurrency: 2 });
+      // T-503b: a long conversation gets a summary once it has been quiet for a moment (ADR-062).
+      await deps.queue.work<OutboxJob>(AI_SUMMARY_QUEUE, async (job) => {
+        const ref = { workspaceId: job.data.workspace_id, messageId: String(job.data.payload.message_id) };
+        if (!deps.ai || !(await autoSummaryDue(deps.database.db, ref))) return;
+        await deps.queue.send(AI_SUMMARY_RUN_QUEUE, { workspace_id: ref.workspaceId, message_id: ref.messageId },
+          { id: jobIdFor(job.data.event_id, job.data.created_at, AI_SUMMARY_RUN_QUEUE), startAfter: Date.now() + AUTO_SUMMARY.quietMs });
+      }, { concurrency: 2 });
+      await deps.queue.work<{ workspace_id: string; message_id: string }>(AI_SUMMARY_RUN_QUEUE, async (job) => {
+        if (!deps.ai) return;
+        const res = await runAutoSummary({ db: deps.database.db, ai: deps.ai.gateway }, { workspaceId: job.data.workspace_id, messageId: job.data.message_id });
+        // The queue tries again with backoff; the gateway's limit per issue ends it.
+        if (res.status === "skipped" && res.retry) throw new Error(`AI summary will be tried again: ${res.reason}`);
       }, { concurrency: 2 });
       // T-308c: a delivered team reply in a widget chat → check a few minutes later whether the visitor saw it; if not,
       // email it to their host-verified address (ADR-043). Without a widget origin (no unsubscribe link): nothing.
