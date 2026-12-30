@@ -10,6 +10,7 @@ import { Onboarding } from "./pages/Onboarding.tsx";
 import { Setup } from "./pages/Setup.tsx";
 import { SETUP_STEPS, type SetupStep } from "./lib/setup.ts";
 import { Invite } from "./pages/Invite.tsx";
+import { KnowledgePage } from "./pages/Knowledge.tsx";
 import { More } from "./pages/More.tsx";
 import { Inbox, type InboxSearch } from "./pages/Inbox.tsx";
 import { SearchPage } from "./pages/Search.tsx";
@@ -108,7 +109,9 @@ const routeTree = rootRoute.addChildren([
   createRoute({ getParentRoute: () => rootRoute, path: "/accounts/$accountId", component: AccountProfile,
     validateSearch: (s: Record<string, unknown>): { tab?: "contacts" } => (s.tab === "contacts" ? { tab: "contacts" } : {}) }),
   page("/ai", () => <Placeholder title="AI agent" milestone="M5" description="Copilot drafts, shadow mode, backtests and spend limits." />),
-  page("/knowledge", () => <Placeholder title="Knowledge" milestone="M5" description="Docs and resolved issues the AI answers from." />),
+  createRoute({ getParentRoute: () => rootRoute, path: "/knowledge", component: KnowledgePage,
+    validateSearch: (s: Record<string, unknown>): { source?: string } =>
+      (typeof s.source === "string" && /^kns_[0-9A-HJKMNP-TV-Z]{26}$/.test(s.source) ? { source: s.source } : {}) }),
   page("/analytics", () => <Placeholder title="Analytics" milestone="M4" description="Volume, response times, SLA compliance and AI outcomes." />),
   settingsRoute.addChildren([
     createRoute({ getParentRoute: () => settingsRoute, path: "/", component: () => <Navigate to="/settings/members" replace /> }),

@@ -51,6 +51,7 @@ Supersedes the v1 visual language (indigo accent, cards on a tinted background) 
 | `--primary` / `--primary-text` | #111113 / #FFFFFF | #F2F2F4 / #111113 | primary buttons, logo tile, agent message bubbles |
 | `--accent` / `--accent-soft` / `--accent-text` | #4F46E5 / #EFEFFD / #4338CA | #8B85FF / #23213F / #BCB8FF | focus ring, links, selection only |
 | `--success`, `--warn`, `--danger`, `--info` (+ `-bg`) | green / amber / red / blue | lifted variants | status tones, deltas |
+| `--danger-text` | #FFFFFF | #2A0608 | text on solid `--danger` (buttons, unread badge) |
 | `--chart-1..5`, `--chart-empty` | #F97316, #7C3AED, #DC2626, #16A34A, #2563EB, #DCDCE0 | lifted variants | KPI mini charts |
 Theme: system default, user override persisted; `data-theme` on `<html>`. Primitives (buttons, inputs, cards, segmented control) live in `apps/web/src/components/ui.ts`.
 
@@ -114,7 +115,7 @@ Tabs: Overview (KPIs with strict definitions, per-queue Live/Shadow switches, sp
 List (name, trigger, last run, runs 7d, errors, status). Builder: vertical flow — Trigger card → Condition blocks (AND/OR/NOT, AI condition with prompt + test) → Action steps → Wait steps with cancel branch. Right panel: step config. Toolbar: Test on past issues (dry-run results list), Version history (diff, restore), Publish. Templates gallery. Errors surfaced per run with step logs.
 
 ### S8 Knowledge (`/knowledge`)
-Sources (docs URL crawl, manual articles, resolved issues opt-in) with sync status; Articles (editor with review state, visibility public/internal); Gaps (question cluster, frequency, "Draft article" → AI draft → review); Help center settings (GA).
+Sources (docs URL crawl, manual articles, resolved issues opt-in) with sync status; Articles (editor with review state, visibility public/internal); Gaps (question cluster, frequency, "Draft article" → AI draft → review); Help center settings (GA). **Built (T-504b):** websites as cards with status, pages (`?source=` in the URL), what was left out and why, who may see it. Articles and resolved issues: T-504d; gaps: P1.
 
 ### S9 Analytics (`/analytics`)
 Dashboards: Overview, Team (per agent: handled, FRT, resolution, CSAT), SLA (compliance by policy/tier/channel, breaches list), Channels, AI (resolution funnel, handoff reasons, cost), Product areas. Global filters; CSV export; every metric has a definition tooltip.

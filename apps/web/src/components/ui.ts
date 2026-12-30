@@ -9,7 +9,7 @@ export const btn = {
   /** Destructive trigger (opens a confirmation). */
   danger: "inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-[10px] px-3 font-semibold text-danger hover:bg-danger/10 disabled:opacity-50",
   /** Destructive confirm action inside a confirmation dialog. */
-  dangerSolid: "inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-[10px] bg-danger px-4 font-semibold text-white hover:opacity-90 disabled:opacity-50",
+  dangerSolid: "inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-[10px] bg-danger px-4 font-semibold text-danger-fg hover:opacity-90 disabled:opacity-50",
   sm: "h-8 text-[13px]",
   md: "h-9 text-[13px]",
   lg: "h-11 text-sm",

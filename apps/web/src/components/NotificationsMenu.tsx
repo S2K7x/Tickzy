@@ -37,7 +37,7 @@ export function NotificationsMenu({ workspaceId, className }: { workspaceId: str
       <button ref={button} type="button" aria-expanded={open} aria-controls="notifications-panel" onClick={() => setOpen((o) => !o)} aria-label={label} title="Notifications" className={`${className} relative`}>
         <BellIcon size={18} />
         {unread > 0 && (
-          <span aria-hidden="true" className="absolute -right-1.5 -top-1.5 min-w-[18px] rounded-full bg-danger px-1 text-center text-[11px] font-semibold leading-[18px] text-white tabular-nums">
+          <span aria-hidden="true" className="absolute -right-1.5 -top-1.5 min-w-[18px] rounded-full bg-danger px-1 text-center text-[11px] font-semibold leading-[18px] text-danger-fg tabular-nums">
             {unread > 99 ? "99+" : unread}
           </span>
         )}

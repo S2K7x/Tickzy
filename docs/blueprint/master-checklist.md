@@ -19,7 +19,7 @@ Every strategy commitment must map to at least one requirement and task. ⬜ not
 | Module 6 Built-in automations (MVP) | FR-6 MVP | T-404a ✅ (auto-assign by team) · T-402b ✅ (SLA alerts) · T-404b ✅ (auto-close resolved after 7 d) | ✅ |
 | Module 7 AI copilot (triage, summary, drafts w/ citations, similar, AI log, caps) | FR-7.1–7.6 | T-501a ✅ (gateway, metering, spend cap, settings API), T-501b (OpenAI fallback, founder), T-502a ✅ (triage), T-502b (golden-set eval, needs a provider key), T-503a ✅ (summary on request), T-503b ✅ (automatic for long conversations, ADR-062), T-504–T-507 | 🟨 |
 | Module 7 Shadow-mode agent | FR-7.7 | T-508 | ⬜ |
-| Module 8 Knowledge sources & hybrid retrieval | FR-8.1–8.2 | T-504a ✅ (websites, server; ADR-063), T-504b (screen), T-504c (daily), T-504d (articles, resolved issues), T-504e (embeddings, founder: provider), T-505 | 🟨 |
+| Module 8 Knowledge sources & hybrid retrieval | FR-8.1–8.2 | T-504a ✅ (websites, server; ADR-063), T-504b ✅ (screen), T-504c (daily), T-504d (articles, resolved issues), T-504e (embeddings, founder: provider), T-505 | 🟨 |
 | Module 9 Linear/Jira bidirectional | FR-9.1 | T-601, T-602 | ⬜ |
 | Module 10 Analytics with definitions | FR-10.1 | T-212 ✅ (Overview KPI strip from real stats), T-405 ✅ (rollups + `/v1/analytics/overview`, definitions documented), T-406a ✅ (Overview › Performance: KPI cards with definitions, charts, range/channel filter, CSV export), T-406b ✅ (SLA at risk, accounts needing attention, top product areas — ADR-053), T-406c (collaborator own-team scope) | 🟡 |
 | Module 11 API = product API, OpenAPI | FR-11.1 | T-005, T-012, T-103 (tokens), T-203 (accounts/contacts), T-204 (issues), T-205 (messages) ✅ | 🟡 |

@@ -15,7 +15,7 @@ export function knowledgeRoutes(db: Db) {
     const base = { tags: ["knowledge"], headers: WorkspaceHeader };
 
     r.get("/v1/knowledge/sources", {
-      schema: { ...base, summary: "Knowledge sources with their sync status and the outcome of the last run", response: { 200: z.object({ data: z.array(SourceDto) }) } },
+      schema: { ...base, summary: "Knowledge sources with their sync status and the outcome of the last run", response: { 200: z.object({ data: z.array(SourceDto), limit: z.number() }) } },
     }, async (req) => service.list(await requireMember(db, req, "knowledge:manage")));
 
     r.post("/v1/knowledge/sources", {

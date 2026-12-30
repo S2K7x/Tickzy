@@ -371,7 +371,9 @@ describe("API", () => {
     expect(await q("SELECT payload FROM outbox WHERE type = 'knowledge.sync_requested'")).toEqual([{ payload: { source_id: s.id, sync_id } }]);
     expect(await q("SELECT action, actor_id, target_id FROM audit_log")).toEqual([{ action: "knowledge_source.created", actor_id: bob, target_id: s.id }]);
     expect((await api("POST", "", { url: "https://docs.example.com/guide" })).json()).toMatchObject({ error: { code: "conflict", details: [{ path: "url" }] } });
-    expect((await api("GET", "")).json().data.map((d: { id: string }) => d.id)).toEqual([s.id]);
+    const list = (await api("GET", "")).json();
+    expect(list.data.map((d: { id: string }) => d.id)).toEqual([s.id]);
+    expect(list.limit).toBe(MAX_SOURCES);
   });
   it.each(["docs.example.com", "http://docs.example.com", "ftp://docs.example.com", "https://user:pw@docs.example.com", "https://localhost/", "https://127.0.0.1/", "https://2130706433/", "https://[::1]/", "https://intranet/", `https://a.com/${"x".repeat(1000)}`, ""])("refuses %s", async (url) => {
     const res = await api("POST", "", { url });
@@ -402,15 +404,24 @@ describe("API", () => {
   });
   it("one run at a time; a run that died with its worker can be started again", async () => {
     const id = await add("/");
+    const canSync = async () => (await api("GET", `/${id}`)).json().can_sync;
+    expect(await canSync()).toBe(false);
     expect((await api("POST", `/${id}/sync`)).statusCode).toBe(409);
     await q("UPDATE knowledge_sources SET status = 'syncing', sync_changed_at = now() - make_interval(secs => $2) WHERE id = $1", [id, SYNC_STUCK_MS / 1000 - 30]);
+    expect(await canSync()).toBe(false);
     expect((await api("POST", `/${id}/sync`)).statusCode).toBe(409);
     await q("UPDATE knowledge_sources SET sync_changed_at = now() - make_interval(secs => $2) WHERE id = $1", [id, SYNC_STUCK_MS / 1000 + 1]);
+    expect(await canSync()).toBe(true);
     const before = (await row(id)).sync_id;
-    expect((await api("POST", `/${id}/sync`)).json()).toMatchObject({ status: "pending" });
+    expect((await api("POST", `/${id}/sync`)).json()).toMatchObject({ status: "pending", can_sync: false });
     const { sync_id } = await row(id);
     expect(sync_id).not.toBe(before);
     expect(await q("SELECT payload FROM outbox WHERE type = 'knowledge.sync_requested'")).toEqual([{ payload: { source_id: id, sync_id } }]);
+    // A run that has ended can be followed by another at once.
+    for (const status of ["ready", "failed"]) {
+      await q("UPDATE knowledge_sources SET status = $2, sync_changed_at = now() WHERE id = $1", [id, status]);
+      expect(await canSync()).toBe(true);
+    }
   });
   it("lists the pages read, in parts", async () => {
     site = { "/": html(`<p>Home</p><a href="/a">a</a><a href="/b">b</a>`), "/a": html("<h1>A</h1><p>x</p><h2>B</h2><p>yy</p>"), "/b": html("<p>B</p>") };
@@ -429,7 +440,7 @@ describe("API", () => {
     await run(id);
     const calls: [("GET" | "POST" | "PATCH" | "DELETE"), string, object?][] = [["GET", ""], ["POST", "", { url: "https://x.example.com" }], ["GET", `/${id}`], ["PATCH", `/${id}`, { name: "Mine" }], ["DELETE", `/${id}`], ["POST", `/${id}/sync`], ["GET", `/${id}/documents`]];
     for (const [m, u, b] of calls) expect((await api(m, u, b, carl)).statusCode).toBe(403);
-    expect((await api("GET", "", undefined, olga, otherWs)).json()).toEqual({ data: [] });
+    expect((await api("GET", "", undefined, olga, otherWs)).json()).toEqual({ data: [], limit: MAX_SOURCES });
     for (const [m, u, b] of calls.slice(2)) expect((await api(m, u, b, olga, otherWs)).statusCode).toBe(404);
     // And in the database, whatever the code does: another tenant sees, changes and links to nothing.
     await withWorkspace(t.database.db, { workspaceId: otherWs }, async (tx) => {

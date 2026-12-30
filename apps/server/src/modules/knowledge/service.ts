@@ -34,6 +34,8 @@ export const SourceDto = z.object({
   status: z.enum(["pending", "syncing", "ready", "failed"]),
   /** Why the last run failed; pages read before are kept. */
   error: z.object({ code: z.string(), message: z.string() }).nullable(),
+  /** Whether it may be read again now: not while it is being read, unless that run died with its worker. */
+  can_sync: z.boolean(),
   documents: z.number(),
   last_synced_at: z.string().nullable(),
   last_run: z.object({
@@ -65,10 +67,12 @@ const src = schema.knowledgeSources;
 const doc = schema.knowledgeDocuments;
 type Row = typeof src.$inferSelect;
 
+const beingRead = (r: Row) => (r.status === "pending" || r.status === "syncing") && Date.now() - r.syncChangedAt.getTime() < SYNC_STUCK_MS;
+
 const toDto = (r: Row, documents: number): z.infer<typeof SourceDto> => ({
   id: r.id, kind: r.kind, name: r.name, url: r.url, visibility: r.visibility, status: r.status,
   error: r.status === "failed" && r.error ? { code: r.error, message: reasonText(r.error) } : null,
-  documents, last_synced_at: r.lastSyncedAt?.toISOString() ?? null,
+  can_sync: !beingRead(r), documents, last_synced_at: r.lastSyncedAt?.toISOString() ?? null,
   last_run: r.lastRun ? { ...r.lastRun, problems: r.lastRun.problems.map((p) => ({ ...p, message: reasonText(p.reason) })) } : null,
   created_at: r.createdAt.toISOString(),
 });
@@ -95,7 +99,7 @@ export function createKnowledgeService(db: Db) {
     list: (ctx: MemberContext) => withWorkspace(db, ctx, async (tx) => {
       const rows = await tx.select().from(src).orderBy(asc(sql`lower(${src.name})`), asc(src.id));
       const n = await counts(tx, rows.map((r) => r.id));
-      return { data: rows.map((r) => toDto(r, n.get(r.id) ?? 0)) };
+      return { data: rows.map((r) => toDto(r, n.get(r.id) ?? 0)), limit: MAX_SOURCES };
     }),
 
     get: (ctx: MemberContext, id: string) => withWorkspace(db, ctx, async (tx) => {
@@ -145,9 +149,7 @@ export function createKnowledgeService(db: Db) {
 
     sync: (ctx: MemberContext, id: string) => withWorkspace(db, ctx, async (tx) => {
       const before = await locked(tx, id);
-      if ((before.status === "pending" || before.status === "syncing") && Date.now() - before.syncChangedAt.getTime() < SYNC_STUCK_MS) {
-        throw new AppError("conflict", "This source is already being read");
-      }
+      if (beingRead(before)) throw new AppError("conflict", "This source is already being read");
       const syncId = newId("knowledgeSync");
       const [row] = await tx.update(src).set({ status: "pending", error: null, syncId, syncChangedAt: new Date() }).where(eq(src.id, id)).returning();
       await requestSync(tx, ctx.workspaceId, id, syncId);

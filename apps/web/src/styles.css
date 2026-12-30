@@ -23,6 +23,7 @@
   --warn-bg: #fff7ed;
   --danger: #c2262e;
   --danger-bg: #fef2f2;
+  --danger-text: #ffffff;
   --info: #1d4ed8;
   --note: #fff8e8;
   --chart-1: #f97316;
@@ -52,6 +53,7 @@
   --warn-bg: #2c2010;
   --danger: #ff8a8f;
   --danger-bg: #2e1517;
+  --danger-text: #2a0608;
   --info: #7cb1ff;
   --note: #2e2410;
   --chart-1: #fb923c;
@@ -80,6 +82,7 @@
   --color-warn-soft: var(--warn-bg);
   --color-danger: var(--danger);
   --color-danger-soft: var(--danger-bg);
+  --color-danger-fg: var(--danger-text);
   --color-primary: var(--primary);
   --color-primary-fg: var(--primary-text);
   --color-info: var(--info);
