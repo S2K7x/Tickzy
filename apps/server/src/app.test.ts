@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { setupTestApp } from "./test-helpers.ts";
+import { buildApp } from "./app.ts";
+import { setupTestApp, testConfig } from "./test-helpers.ts";
 
 let t: Awaited<ReturnType<typeof setupTestApp>>;
 beforeAll(async () => { t = await setupTestApp(); });
@@ -7,8 +8,22 @@ afterAll(async () => { await t.teardown(); });
 
 describe("http foundation", () => {
   it("serves liveness and readiness", async () => {
-    expect((await t.app.inject({ url: "/healthz" })).json()).toEqual({ status: "ok" });
+    expect((await t.app.inject({ url: "/healthz" })).json()).toEqual({ status: "ok", release: "dev" });
     expect((await t.app.inject({ url: "/readyz" })).json()).toEqual({ status: "ready" });
+  });
+
+  it("is not ready while a migration of this release is missing; a newer database is fine (rollback)", async () => {
+    const fresh = async () => {
+      const app = await buildApp({ config: testConfig, database: t.database, email: t.email });
+      const res = await app.inject({ url: "/readyz" });
+      await app.close();
+      return [res.statusCode, res.json().status];
+    };
+    const { rows: [last] } = await t.owner.query("DELETE FROM _migrations WHERE name = (SELECT max(name) FROM _migrations) RETURNING *");
+    expect(await fresh()).toEqual([503, "migrations pending"]);
+    await t.owner.query("INSERT INTO _migrations (name, checksum) VALUES ($1, $2), ('9999_from_the_future.sql', 'x')", [last.name, last.checksum]);
+    expect(await fresh()).toEqual([200, "ready"]);
+    await t.owner.query("DELETE FROM _migrations WHERE name = '9999_from_the_future.sql'");
   });
 
   it("returns the error envelope for unknown routes with a request id", async () => {

@@ -50,6 +50,7 @@ export class OutboxRelay {
   private timer: NodeJS.Timeout | null = null;
   private running = false;
   private pending = false;
+  private again = false;
 
   private readonly pool: pg.Pool;
   private readonly queue: JobQueue;
@@ -84,8 +85,10 @@ export class OutboxRelay {
       await client.query("BEGIN");
       const { rows } = await client.query<DomainEvent>("SELECT * FROM claim_outbox($1)", [this.opts.batchSize ?? 100]);
       rows.sort((a, b) => Number(a.id) - Number(b.id));
+      const filled = new Set<string>();
       for (const ev of rows) {
         for (const q of this.subs.queuesFor(ev.type)) {
+          filled.add(q);
           await this.queue.send(
             q,
             { event_id: Number(ev.id), workspace_id: ev.workspace_id, type: ev.type, payload: ev.payload, created_at: ev.created_at },
@@ -94,6 +97,7 @@ export class OutboxRelay {
         }
       }
       await client.query("COMMIT");
+      for (const q of filled) this.queue.wake(q);
       return rows.length;
     } catch (err) {
       await client.query("ROLLBACK").catch(() => undefined);
@@ -107,11 +111,39 @@ export class OutboxRelay {
   async start(): Promise<void> {
     for (const q of this.subs.allQueues()) await this.queue.ensureQueue(q);
     this.running = true;
-    this.listener = await this.pool.connect();
-    this.listener.on("notification", () => this.kick());
-    await this.listener.query("LISTEN tz_outbox");
+    await this.listen();
     this.timer = setInterval(() => this.kick(), this.opts.pollMs ?? 5_000);
     this.kick();
+  }
+
+  /** Holds one connection for the announcements; a lost one is replaced, and what was missed meanwhile is picked up. */
+  private async listen(): Promise<void> {
+    const client = await this.pool.connect();
+    let lost = false;
+    const onLost = (err: Error) => {
+      if (lost) return;
+      lost = true;
+      client.release(err);
+      if (this.listener === client) this.listener = null;
+      this.relisten();
+    };
+    client.on("error", onLost);
+    client.on("notification", () => this.kick());
+    try {
+      await client.query("LISTEN tz_outbox");
+    } catch (err) {
+      if (!lost) { lost = true; client.release(err as Error); }
+      throw err;
+    }
+    if (lost) return;
+    if (!this.running) { lost = true; client.release(true); return; }
+    this.listener = client;
+  }
+  private relisten(): void {
+    setTimeout(() => {
+      if (!this.running) return;
+      this.listen().then(() => this.kick(), (err) => { this.opts.log?.("outbox LISTEN failed", err); this.relisten(); });
+    }, 1_000).unref();
   }
 
   async stop(): Promise<void> {
@@ -119,19 +151,22 @@ export class OutboxRelay {
     if (this.timer) clearInterval(this.timer);
     if (this.listener) {
       await this.listener.query("UNLISTEN tz_outbox").catch(() => undefined);
-      this.listener.release();
+      this.listener?.release(true); // not back into the pool: it carries this relay's handlers
       this.listener = null;
     }
   }
 
   private kick(): void {
     if (!this.running) return;
-    if (this.pending) return;
+    // An event announced while the last, empty look is under way would otherwise wait for the next poll.
+    if (this.pending) { this.again = true; return; }
     this.pending = true;
+    this.again = false;
     this.drain()
       .catch((err) => this.opts.log?.("outbox relay failed", err))
       .finally(() => {
         this.pending = false;
+        if (this.again) this.kick();
       });
   }
 }

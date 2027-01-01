@@ -53,7 +53,9 @@ const londonDate = (ms) => new Intl.DateTimeFormat("en-CA", { timeZone: LONDON, 
   await page.getByRole("checkbox", { name: "Saturday" }).check();
   await page.getByLabel("Saturday closes").fill("13:00");
   await page.getByRole("button", { name: "Add a date" }).click();
-  await page.getByLabel("Date", { exact: true }).fill("2027-01-01");
+  // Next 1 January that is not within the seven days of the preview.
+  const year = new Date(Date.now() + 9 * 86_400_000).getUTCFullYear() + 1, holiday = `${year}-01-01`;
+  await page.getByLabel("Date", { exact: true }).fill(holiday);
   await page.getByRole("textbox", { name: "Name (optional)" }).fill("New Year's Day");
   check(await preview.getByText("44 hours open in the next 7 days.").count() === 1, "preview follows the edits (Saturday morning added)");
   await axeCheck(page, "schedule editor (light)");
@@ -66,7 +68,7 @@ const londonDate = (ms) => new Intl.DateTimeFormat("en-CA", { timeZone: LONDON, 
   check(await row.getByText("1 holiday or special day").count() === 1, "the list counts the holiday");
   const schedule = (await call("GET", "/v1/business-schedules")).body.data[0];
   check(schedule.timezone === LONDON && schedule.weekly.sat[0].end === "13:00" && schedule.weekly.sun.length === 0
-    && JSON.stringify(schedule.overrides) === JSON.stringify([{ date: "2027-01-01", name: "New Year's Day", hours: [] }]), "the server stored exactly what was entered");
+    && JSON.stringify(schedule.overrides) === JSON.stringify([{ date: holiday, name: "New Year's Day", hours: [] }]), "the server stored exactly what was entered");
   await page.screenshot({ path: path.join(shots, "business-hours-list.png") });
 
   // The preview's promise vs. the server's deadline for a real timer on this schedule.

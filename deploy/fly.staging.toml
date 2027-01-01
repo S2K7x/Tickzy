@@ -1,0 +1,61 @@
+# Staging on Fly.io (ADR-065). Addresses and secrets are set with `fly secrets set`, not here: docs/operations/deployment.md lists them.
+app = "tickzy-staging"
+primary_region = "fra"
+kill_signal = "SIGTERM"
+kill_timeout = "30s"
+
+[deploy]
+  # Checks the configuration and migrates in a temporary machine; a failure stops the release and changes nothing.
+  release_command = "release"
+  # The new machine must be ready (migrations included) before the old one is stopped.
+  strategy = "bluegreen"
+
+[env]
+  # Fly's X-Forwarded-For ends with "client, the app's own address": two hops.
+  TRUST_PROXY = "2"
+  EMAIL_TRANSPORT = "postmark"
+  ENVIRONMENT = "staging"
+  METRICS_PORT = "9091"
+
+[processes]
+  web = "web"
+  worker = "worker"
+
+# One web machine: the rate limits live in its memory (ADR-023). A second one needs a shared store first.
+[http_service]
+  processes = ["web"]
+  internal_port = 8080
+  force_https = true
+  auto_stop_machines = "off"
+  auto_start_machines = true
+  min_machines_running = 1
+  [http_service.concurrency]
+    type = "requests"
+    soft_limit = 200
+    hard_limit = 1000
+  [[http_service.checks]]
+    method = "GET"
+    path = "/readyz"
+    interval = "15s"
+    timeout = "5s"
+    grace_period = "20s"
+
+[checks.worker]
+  processes = ["worker"]
+  type = "http"
+  port = 8080
+  method = "GET"
+  path = "/readyz"
+  interval = "15s"
+  timeout = "5s"
+  grace_period = "20s"
+
+[[metrics]]
+  processes = ["web", "worker"]
+  port = 9091
+  path = "/metrics"
+
+[[vm]]
+  processes = ["web", "worker"]
+  size = "shared-cpu-1x"
+  memory = "512mb"

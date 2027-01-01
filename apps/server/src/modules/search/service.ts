@@ -90,13 +90,12 @@ export function createSearchService(db: Db) {
           const authors = f.from.length ? await authorsMatching(tx, f.from) : null;
           const json = (v: unknown) => sql`${JSON.stringify(v)}::jsonb`;
           const arr = (v: string[] | null) => (v === null ? sql`NULL::text[]` : sql`ARRAY(SELECT jsonb_array_elements_text(${json(v)}))`);
-          const msgHits = (await tx.execute(sql`SELECT issue_id, message_id, rank FROM search_message_hits(${query.text}, ${f.is.includes("internal")},
-              ${arr(authors ? authors.contacts : null)}, ${arr(authors ? authors.users : null)}, 5000)`)).rows as { issue_id: string; message_id: string; rank: number }[];
-          const titleHits = needsMessage ? [] : (await tx.execute(sql`SELECT issue_id FROM search_issue_title_hits(${query.text}, 5000)`)).rows.map((r) => String(r.issue_id));
-          if (msgHits.length + titleHits.length === 0) return { query, issues: [], accounts: await matchingAccounts(tx, query.text) };
+          // One statement: the up to 5000 hits stay in the database (carrying them through here cost more than the search itself).
+          const titles = needsMessage ? sql`SELECT NULL::text AS issue_id WHERE false` : sql`SELECT issue_id FROM search_issue_title_hits(${query.text}, 5000)`;
           rows = (await tx.execute(sql`
-            WITH mh AS (SELECT * FROM jsonb_to_recordset(${json(msgHits)}) AS t(issue_id text, message_id text, rank real)),
-                 th AS (SELECT jsonb_array_elements_text(${json(titleHits)}) AS issue_id)
+            WITH mh AS MATERIALIZED (SELECT issue_id, message_id, rank FROM search_message_hits(${query.text}, ${f.is.includes("internal")},
+                   ${arr(authors ? authors.contacts : null)}, ${arr(authors ? authors.users : null)}, 5000)),
+                 th AS MATERIALIZED (${titles})
             SELECT i.id, mh.message_id, (th.issue_id IS NOT NULL) AS title_hit,
                    (CASE WHEN th.issue_id IS NOT NULL THEN 1 ELSE 0 END + coalesce(mh.rank, 0)) AS score
             FROM issues i LEFT JOIN mh ON mh.issue_id = i.id LEFT JOIN th ON th.issue_id = i.id

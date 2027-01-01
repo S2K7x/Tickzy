@@ -13,9 +13,12 @@ Codes: `unauthenticated` 401, `forbidden` 403, `not_found` 404, `validation_fail
 | Method & path | Purpose | Permission | Milestone |
 |---|---|---|---|
 | GET `/healthz`, `/readyz` | liveness / readiness | public | M0 |
+| POST `/v1/client-errors` | errors of the web app, sent by the app itself (ADR-066; Origin-checked, rate-limited, scrubbed) → 204 | public | M6 ✅ |
 | POST `/v1/workspaces` | create workspace (caller becomes admin) | authenticated user | M0 |
 | GET `/v1/workspaces/current` | current workspace | member | M0 |
-| PATCH `/v1/workspaces/current` | update name/prefix | `workspace:manage` | M0 |
+| PATCH `/v1/workspaces/current` | update name/prefix (`delete_after`: when the workspace will be deleted, or null) | `workspace:manage` | M0 |
+| GET `/v1/workspaces/current/export` (`?workspace_id=` for a plain download link) → streamed ZIP · POST `/v1/workspaces/current/deletion` `{confirm_name}` → 201 `{requested_at, delete_after}` (14 days; signed-in admins only, 409 if already asked) · DELETE `/v1/workspaces/current/deletion` → 204 (409 once due) | export and deletion (ADR-064) | `workspace:manage` | M6 ✅ |
+| GET `/v1/contacts/{id}/export` → JSON file · POST `/v1/contacts/{id}/erase` `{confirm: true}` → `{messages, files, issues, identities, events}`, irreversible | one person's data (ADR-064) | `workspace:manage` | M6 ✅ |
 | GET `/v1/auth/providers` → `{providers: ("google"\|"microsoft")[]}` · GET `/v1/auth/oauth/{provider}/start?return_to=/path` (302 to provider) · GET `/v1/auth/oauth/{provider}/callback` (302 to app; errors → `/sign-in?error=email_unverified\|cancelled\|provider_disabled\|provider_unavailable\|oauth_failed`) | Google/Microsoft sign-in (ADR-024) | public | M1 ✅ |
 | GET `/v1/members` · PATCH/DELETE `/v1/members/{id}` (role, status; last-active-admin guard → 409) | members | `members:manage` (list: member) | M1 ✅ |
 | GET/POST `/v1/invitations` (re-inviting a pending email rotates the token) · DELETE `/v1/invitations/{id}` (revoke) | invitations | `members:manage` | M1 ✅ |

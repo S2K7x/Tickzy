@@ -19,7 +19,7 @@ import { createIngestRegistry } from "../ingest/channel.ts";
 import { processInboundEvent } from "../ingest/processor.ts";
 import { scanAttachment } from "../attachments/scan.ts";
 import { slackEventsChannel } from "./events-channel.ts";
-import { importSlackFile, purgeSlackFiles, trimFiles } from "./files.ts";
+import { importSlackFile, purgeFiles, trimFiles } from "./files.ts";
 
 /** T-305b-2b (ADR-036 amendment): Slack files → object storage through the SSRF guard, scanned, deleted with their message. */
 const SIGNING = "slack-signing-secret-0123456789";
@@ -101,7 +101,7 @@ async function shared(extra: Record<string, unknown> = {}) {
 }
 const row = async (id: string) => (await q("SELECT * FROM attachments WHERE id = $1", [id]))[0];
 async function purge() {
-  for (const o of await q("SELECT workspace_id, payload FROM outbox WHERE type = 'attachment.purge_requested' ORDER BY id")) await purgeSlackFiles(store, { workspaceId: o.workspace_id, payload: o.payload });
+  for (const o of await q("SELECT workspace_id, payload FROM outbox WHERE type = 'attachment.purge_requested' ORDER BY id")) await purgeFiles(store, { workspaceId: o.workspace_id, payload: o.payload });
 }
 
 beforeAll(async () => {
@@ -275,8 +275,8 @@ describe("Slack files: import", () => {
     expect((await row(att.id)).scan_state).toBe("importing");
     await runImport(att.id);
     const key = (await row(att.id)).object_key;
-    await purgeSlackFiles(store, { workspaceId: other, payload: { keys: [key], prefix: key.split("/").slice(0, 3).join("/") } });
-    await purgeSlackFiles(store, { workspaceId: ws, payload: { prefix: `slack/${ws.toLowerCase()}/`, keys: ["inbound/x"] } });
+    await purgeFiles(store, { workspaceId: other, payload: { keys: [key], prefix: key.split("/").slice(0, 3).join("/") } });
+    await purgeFiles(store, { workspaceId: ws, payload: { prefix: `slack/${ws.toLowerCase()}/`, keys: ["inbound/x"] } });
     expect(await store.get(key)).not.toBeNull();
   });
 });

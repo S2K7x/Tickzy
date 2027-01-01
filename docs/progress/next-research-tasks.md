@@ -10,6 +10,6 @@ Ordered by decision impact. Read `docs/progress/research-status.md` first; don't
 6. **More reviews** (M21): direct G2 review pages for Pylon/Plain/ClearFeed; Reddit via another access route; Trustpilot for Zendesk/Intercom details.
 7. **Additional competitors** (M36): Kustomer, Gladly, Hiver, Missive, HubSpot Service Hub, Salesforce Service Cloud/Agentforce, Jira Service Management, Linear Asks, Featurebase, Atlas, Unthread deep dive.
 8. **AI bake-off plan** (M37): build a synthetic + public B2B support corpus; compare embeddings/rerankers/LLMs on grounded answer, handoff precision, latency, cost.
-9. **Compliance roadmap** (M38): SOC 2 tooling (Vanta/Drata), ISO 27001, GDPR DPA template, sub-processor list.
+9. **Compliance roadmap** (M38): SOC 2 tooling (Vanta/Drata), ISO 27001, GDPR DPA template, sub-processor list (the last two drafted 2027-01-01: `docs/legal/`).
 10. **Verify UNVERIFIED items** flagged in dossiers: Intercom rate limits; Zendesk API limits; Zendesk per-resolution price; Teams bot throttling; pgvector iterative-scan version; TanStack Start 1.0 date; embedding model versions/prices.
-11. **Design-partner interview guide** and recruiting list (Discovery phase input).
+11. **Design-partner interview guide** (done 2027-01-01: `docs/pilot/interviews.md`) and recruiting list (Discovery phase input).

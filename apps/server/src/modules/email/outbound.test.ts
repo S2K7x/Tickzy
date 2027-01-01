@@ -98,7 +98,7 @@ describe("email replies (T-303a)", () => {
     const conv = (await withWorkspace(t.database.db, { workspaceId: ws }, (tx) => tx.select().from(schema.conversations).where(eq(schema.conversations.id, first.conversationId))))[0]!;
     const [local] = address.split("@");
     expect(sent.body).toMatchObject({
-      To: "hank@globex.com", Subject: "Re: Export fails", TextBody: "We are looking into it.", MessageStream: "outbound", Tag: "reply",
+      To: "hank@globex.com", Subject: "Re: Export fails", TextBody: "We are looking into it.", MessageStream: "outbound", TrackOpens: false, TrackLinks: "None", Tag: "reply",
       ReplyTo: `${local}+${conv.replyToken}@${DOMAIN}`, Metadata: { workspace_id: ws, message_id: m.id },
     });
     expect(String(sent.body.From)).toMatch(/^".+ at Acme Cloud" <support@mail\.tickzy\.test>$/);
@@ -184,7 +184,7 @@ describe("system email and configuration", () => {
     const before = requests.length;
     await app.inject({ method: "POST", url: "/v1/auth/magic-link", payload: { email: "newbie@example.com" }, headers: { origin: testConfig.APP_ORIGIN } });
     const sent = requests.slice(before).find((r) => r.body.To === "newbie@example.com");
-    expect(sent?.body).toMatchObject({ Tag: "system", From: `"Tickzy" <${FROM}>`, MessageStream: "outbound" });
+    expect(sent?.body).toMatchObject({ Tag: "system", From: `"Tickzy" <${FROM}>`, MessageStream: "outbound", TrackOpens: false, TrackLinks: "None" });
   });
 
   it("header values cannot be injected through subjects or names", async () => {

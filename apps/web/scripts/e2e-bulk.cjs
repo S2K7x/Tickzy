@@ -103,7 +103,13 @@ const { check, axeCheck, noOverflow, signUpWithWorkspace, finish } = createRun(l
   check(true, "label created inline and applied");
   await details.getByRole("button", { name: "Remove label vip" }).click();
   await details.getByRole("button", { name: "Remove label vip" }).waitFor({ state: "detached", timeout: 10000 });
-  const labels = (await call("GET", `/v1/issues/${k3}`)).json.labels.map((l) => l.name).sort();
+  // The screen shows the change before the server has confirmed it.
+  let labels;
+  for (let i = 0; i < 25; i++) {
+    labels = (await call("GET", `/v1/issues/${k3}`)).json.labels.map((l) => l.name).sort();
+    if (!labels.includes("vip")) break;
+    await page.waitForTimeout(200);
+  }
   check(JSON.stringify(labels) === JSON.stringify(["bug", "needs repro"]), `labels persisted: ${labels.join(", ")}`);
   await page.getByRole("list", { name: "Timeline" }).getByText(/label/i).first().waitFor({ timeout: 10000 });
   check(true, "label changes appear on the timeline");

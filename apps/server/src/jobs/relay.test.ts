@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { newId } from "@tickzy/shared";
-import { schema, withWorkspace, type Database } from "@tickzy/db";
+import { createDatabase, schema, withWorkspace, type Database } from "@tickzy/db";
 import { resetTestDatabase } from "@tickzy/db/testing";
 import type pg from "pg";
 import { createPgBossQueue, type JobQueue, type SendOptions } from "./queue.ts";
@@ -45,6 +45,31 @@ afterAll(async () => {
 beforeEach(async () => {
   await owner.query("DELETE FROM outbox");
   await owner.query("DELETE FROM pgboss.job");
+});
+
+describe("a database that restarts (T-605)", () => {
+  it("costs connections, not the process: the relay listens again and picks up what it missed", async () => {
+    const lost: string[] = [];
+    const own = createDatabase(appUrl, { onConnectionError: (err) => lost.push(err.message) });
+    const relay = new OutboxRelay(own.pool, queue, new Subscriptions().subscribe("issue.created", "sla.recompute"), { pollMs: 600_000 });
+    try {
+      await relay.start();
+      const inUse = await own.pool.connect(); // taken out, and idle: nobody's query would notice
+      const { rows } = await inUse.query<{ pid: number }>("SELECT pg_backend_pid() AS pid");
+      const listening = await owner.query<{ pid: number }>("SELECT pid FROM pg_stat_activity WHERE query = 'LISTEN tz_outbox'");
+      expect(listening.rows).toHaveLength(1);
+      for (const pid of [rows[0]!.pid, listening.rows[0]!.pid]) await owner.query("SELECT pg_terminate_backend($1)", [pid]);
+      await expect.poll(() => lost.length).toBeGreaterThanOrEqual(2);
+      inUse.release();
+      await emit(wsA, "issue.created", { n: 1 }); // while nobody listens
+      await expect.poll(async () => (await jobs("sla.recompute")).length, { timeout: 5_000 }).toBe(1);
+      await emit(wsA, "issue.created", { n: 2 }); // announced to the new connection (the poll is ten minutes away)
+      await expect.poll(async () => (await jobs("sla.recompute")).length, { timeout: 5_000 }).toBe(2);
+    } finally {
+      await relay.stop();
+      await own.close();
+    }
+  });
 });
 
 describe("outbox relay (T-009)", () => {
@@ -171,5 +196,38 @@ describe("jobIdFor", () => {
 
   it("a reused event id (sequence reset, restored backup) does not collide with an older job", () => {
     expect(jobIdFor(42, "2026-11-23T10:00:00.000Z", "q1")).not.toBe(jobIdFor(42, "2026-11-24T08:00:00.000Z", "q1"));
+  });
+});
+
+describe("job workers (T-605 load test)", () => {
+  it("work through a backlog without waiting for the next poll, and wake up for new work", async () => {
+    const done: number[] = [];
+    const began = performance.now();
+    for (let i = 0; i < 40; i++) await queue.send("drain.test", { i }).catch(async () => { await queue.ensureQueue("drain.test"); await queue.send("drain.test", { i }); });
+    await queue.work<{ i: number }>("drain.test", async (job) => { done.push(job.data.i); }, { pollSeconds: 30 });
+    await expect.poll(() => done.length, { timeout: 8_000 }).toBe(40);
+    await new Promise((r) => setTimeout(r, 300)); // the last, empty look: from here only a wake-up helps
+    await queue.send("drain.test", { i: 40 });
+    queue.wake("drain.test");
+    await expect.poll(() => done.length, { timeout: 5_000 }).toBe(41);
+    expect(performance.now() - began).toBeLessThan(15_000);
+    const { rows } = await owner.query("SELECT state, count(*)::int AS n FROM pgboss.job WHERE name = 'drain.test' GROUP BY 1");
+    await expect.poll(async () => (await owner.query("SELECT count(*)::int AS n FROM pgboss.job WHERE name = 'drain.test' AND state = 'completed'")).rows[0].n).toBe(41);
+    expect(rows.every((r) => ["completed", "active"].includes(r.state as string))).toBe(true);
+  });
+
+  it("give a job back soon when its worker dies", async () => {
+    await queue.ensureQueue("drain.test");
+    const { rows } = await owner.query("SELECT heartbeat_seconds, retry_limit FROM pgboss.queue WHERE name = 'drain.test'");
+    expect(rows[0]).toEqual({ heartbeat_seconds: 30, retry_limit: 5 });
+  });
+
+  it("the relay wakes the workers of the queues it filled", async () => {
+    const seen: string[] = [];
+    await queue.work<{ type: string }>("wake.test", async (job) => { seen.push(job.data.type); }, { pollSeconds: 30 });
+    await new Promise((r) => setTimeout(r, 300));
+    await emit(wsA, "wake.me");
+    await new OutboxRelay(database.pool, queue, new Subscriptions().subscribe("wake.me", "wake.test")).drain();
+    await expect.poll(() => seen, { timeout: 5_000 }).toEqual(["wake.me"]);
   });
 });

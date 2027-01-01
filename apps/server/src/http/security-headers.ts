@@ -14,7 +14,7 @@ export function registerSecurityHeaders(app: FastifyInstance, opts: { https: boo
     // widget frame, ADR-043) relies on that CSP instead, which every supported browser enforces in place of XFO.
     const csp = String(reply.getHeader("Content-Security-Policy") ?? "");
     if (!/frame-ancestors https?:/.test(csp)) void reply.header("X-Frame-Options", "DENY");
-    void reply.header("Referrer-Policy", "no-referrer");
+    if (!reply.hasHeader("Referrer-Policy")) void reply.header("Referrer-Policy", "no-referrer");
     if (!reply.hasHeader("Cross-Origin-Resource-Policy")) void reply.header("Cross-Origin-Resource-Policy", "same-origin");
     if (!reply.hasHeader("Cache-Control")) void reply.header("Cache-Control", "no-store");
     if (opts.https) void reply.header("Strict-Transport-Security", "max-age=63072000; includeSubDomains");

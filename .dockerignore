@@ -1,0 +1,17 @@
+# Only what the image needs; everything else (git history, docs, local env files, tests) stays out.
+*
+!package.json
+!pnpm-lock.yaml
+!pnpm-workspace.yaml
+!tsconfig.base.json
+!packages
+!apps
+!deploy/entrypoint.sh
+**/node_modules
+**/dist
+**/coverage
+**/.env*
+**/*.test.ts
+**/*.test.tsx
+**/scripts
+**/*.log

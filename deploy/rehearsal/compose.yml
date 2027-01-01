@@ -1,0 +1,79 @@
+# A production-like stack on one machine (ADR-065): the real image with the real production guards, behind TLS, on a
+# Postgres whose migration role is not a superuser (as on Neon). Used by scripts/rehearse-release.sh, here and in CI.
+# No real secrets: everything in this file only exists on this private network.
+name: tickzy-rehearsal
+x-app: &app
+  image: ${IMAGE:?the image to run}
+  init: true
+  # The load test sets these to the size of a small Fly machine.
+  cpus: ${APP_CPUS:-4}
+  mem_limit: ${APP_MEMORY:-2g}
+  environment: &env
+    DATABASE_URL: postgres://tickzy_app:rehearsal-app-password@${DB_HOST:-db}:5432/tickzy
+    APP_ORIGIN: https://app.tickzy.test:8443
+    WIDGET_ORIGIN: https://widget.tickzy-widget.test:8443
+    TRUST_PROXY: "1"
+    EMAIL_TRANSPORT: postmark
+    POSTMARK_API_URL: https://postmark.test:8443
+    POSTMARK_SERVER_TOKEN: rehearsal-server-token
+    EMAIL_FROM_ADDRESS: support@mail.tickzy.test
+    INBOUND_EMAIL_DOMAIN: inbound.tickzy.test
+    POSTMARK_INBOUND_USER: postmark-inbound
+    POSTMARK_INBOUND_PASSWORD: rehearsal-inbound-password-000
+    NODE_EXTRA_CA_CERTS: /ca/caddy/pki/authorities/local/root.crt
+    RATE_LIMIT_AUTH_PER_MIN: "1000"
+    # Every simulated person comes from one address here.
+    RATE_LIMIT_PER_MIN: ${RATE_LIMIT:-600}
+    RATE_LIMIT_IP_PER_MIN: ${RATE_LIMIT:-1200}
+    INGEST_PER_WORKSPACE_PER_MIN: ${RATE_LIMIT:-600}
+  volumes: ["ca:/ca:ro"]
+  depends_on: { proxy: { condition: service_healthy } }
+services:
+  db:
+    image: postgres:17-alpine
+    environment: { POSTGRES_PASSWORD: rehearsal }
+    volumes: ["./db-init.sql:/docker-entrypoint-initdb.d/init.sql:ro", "db:/var/lib/postgresql/data"]
+    ports: ["127.0.0.1:${DB_PORT:-55432}:5432"]
+    healthcheck: { test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U tickzy_owner -d tickzy"], interval: 1s, timeout: 3s, retries: 60 }
+  # A second, empty server: where the restore drill rebuilds the database (scripts/restore-drill.sh).
+  db-restored:
+    image: postgres:17-alpine
+    profiles: [restore]
+    environment: { POSTGRES_PASSWORD: rehearsal }
+    volumes: ["./db-init.sql:/docker-entrypoint-initdb.d/init.sql:ro"]
+    healthcheck: { test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U tickzy_owner -d tickzy"], interval: 1s, timeout: 3s, retries: 60 }
+  # S3-compatible storage for the drill.
+  storage:
+    image: ${BACKUP_IMAGE:-tickzy-backup:test}
+    profiles: [restore]
+    command: ["sh", "-c", "mkdir -p /tmp/s3/backups && exec rclone serve s3 --addr :9000 --auth-key rehearsal,rehearsal-storage-key /tmp/s3"]
+  proxy:
+    image: caddy:2-alpine
+    volumes: ["./Caddyfile:/etc/caddy/Caddyfile:ro", "ca:/data"]
+    ports: ["127.0.0.1:8443:8443"]
+    networks: { default: { aliases: [app.tickzy.test, widget.tickzy-widget.test, postmark.test] } }
+    healthcheck: { test: ["CMD-SHELL", "test -f /data/caddy/pki/authorities/local/root.crt && chmod -R a+rX /data/caddy"], interval: 1s, timeout: 3s, retries: 60 }
+  postmark:
+    image: ${IMAGE}
+    init: true
+    command: ["node", "/fake-postmark.mjs"]
+    volumes: ["./fake-postmark.mjs:/fake-postmark.mjs:ro"]
+    ports: ["127.0.0.1:8025:8025"]
+  # Fly's release_command: runs once, before anything is replaced.
+  release:
+    <<: *app
+    profiles: [release]
+    command: ["release"]
+    environment: { <<: *env, DATABASE_OWNER_URL: "postgres://tickzy_owner:rehearsal-owner-password@${DB_HOST:-db}:5432/tickzy" }
+    depends_on: { db: { condition: service_healthy }, proxy: { condition: service_healthy } }
+  web:
+    <<: *app
+    command: ["web"]
+    # The owner URL is set on purpose, as on Fly: the entrypoint must keep it from the process.
+    environment: { <<: *env, DATABASE_OWNER_URL: "postgres://tickzy_owner:rehearsal-owner-password@${DB_HOST:-db}:5432/tickzy" }
+    healthcheck: { test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/readyz').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"], interval: 2s, timeout: 3s, retries: 30 }
+  worker:
+    <<: *app
+    command: ["worker"]
+    healthcheck: { test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/readyz').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"], interval: 2s, timeout: 3s, retries: 30 }
+volumes: { db: {}, ca: {} }

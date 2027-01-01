@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Link, Outlet, useNavigate, useRouterState } from "@tanstack/react-router";
+import { DeletionBanner } from "./DeletionBanner.tsx";
 import { NAV, type NavItem } from "./nav.ts";
 import { ChevronDownIcon, KeyboardIcon, Logo, LogoutIcon, MenuIcon, MoonIcon, PanelIcon, PlusIcon, SearchIcon, SunIcon } from "./icons.tsx";
 import type { Theme } from "../theme.ts";
@@ -291,6 +292,7 @@ export function AppShell({ theme, onToggleTheme, children, workspaceId, workspac
           <div className="flex min-h-0 flex-1 flex-col bg-panel md:overflow-hidden md:rounded-2xl md:border md:border-line md:shadow-[0_1px_3px_rgba(0,0,0,0.04)]">
             <TopBar theme={theme} onToggleTheme={onToggleTheme} onNewIssue={() => setCreating(true)} onShortcuts={() => setShortcuts(true)}
               workspaces={workspaces} currentWorkspaceId={workspaceId} onSelectWorkspace={onSelectWorkspace} page={page} searchRef={searchRef} {...shellUser} />
+            <DeletionBanner ws={workspaceId} admin={workspaces.find((w) => w.workspace_id === workspaceId)?.role === "admin"} />
             <main id="main" className={`min-h-0 flex-1 md:overflow-y-auto ${fullBleed ? "pb-24 md:pb-0" : "pb-28 md:pb-10"}`}>
               <div className={fullBleed ? "h-full" : "mx-auto w-full max-w-[1400px] px-4 pt-6 md:px-8"}>{children ?? <Outlet />}</div>
             </main>

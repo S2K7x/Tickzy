@@ -1,0 +1,109 @@
+# Deployment (T-606, ADR-065): main → staging on its own; the same image → production after approval.
+# Nothing runs until the repository variables exist (docs/operations/deployment.md):
+#   FLY_STAGING_APP, FLY_PRODUCTION_APP            names of the Fly apps
+#   environments "staging" and "production", each with the secret FLY_API_TOKEN (a deploy token of its own app) and the
+#   variables APP_ORIGIN, FILES_ORIGIN, WIDGET_ORIGIN; "production" also with a required reviewer.
+# Roll back, or redeploy any earlier release: run this workflow by hand with its commit.
+name: Deploy
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      environment: { type: choice, options: [staging, production], default: staging, description: Where }
+      release: { type: string, required: true, description: "Full commit id of a release that was deployed to staging before (roll back), or of a new one on main" }
+
+permissions: { contents: read }
+concurrency: { group: deploy, cancel-in-progress: false }
+env:
+  RELEASE: ${{ inputs.release || github.event.workflow_run.head_sha }}
+
+jobs:
+  staging:
+    if: >-
+      vars.FLY_STAGING_APP != '' && ((github.event_name == 'workflow_dispatch' && inputs.environment == 'staging') ||
+      (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == 'main'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: staging
+    env:
+      FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+      APP: ${{ vars.FLY_STAGING_APP }}
+      APP_ORIGIN: ${{ vars.APP_ORIGIN }}
+      FILES_ORIGIN: ${{ vars.FILES_ORIGIN }}
+      WIDGET_ORIGIN: ${{ vars.WIDGET_ORIGIN }}
+    steps:
+      - &checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        # The release's own tree: its Fly configuration and smoke test belong to its code.
+        with: { ref: "${{ env.RELEASE }}", fetch-depth: 0, persist-credentials: false }
+      - &on-main
+        name: The release must be a commit of main
+        run: |
+          [[ "$RELEASE" =~ ^[0-9a-f]{40}$ ]] || { echo "not a full commit id"; exit 1; }
+          git merge-base --is-ancestor "$RELEASE" origin/main
+      - &node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with: { node-version: 22 }
+      - &flyctl
+        uses: superfly/flyctl-actions/setup-flyctl@ed8efb33836e8b2096c7fd3ba1c8afe303ebbff1 # 1.6
+        with: { version: 0.5.46 }
+      - run: flyctl auth docker
+      - name: Use the image of this release, or build it
+        run: |
+          image="registry.fly.io/$APP:$RELEASE"
+          if docker manifest inspect "$image" >/dev/null 2>&1; then echo "already built"; exit 0; fi
+          docker build --build-arg "RELEASE=$RELEASE" -t "$image" .
+          docker push "$image"
+      - name: Migrate and deploy
+        run: |
+          config="deploy/fly.$TARGET.toml"
+          flyctl config validate --strict --app "$APP" --config "$config"
+          flyctl deploy --app "$APP" --config "$config" --image "registry.fly.io/$APP:$RELEASE" --ha=false
+        env: { TARGET: staging }
+      - &smoke
+        name: Smoke test
+        run: node --disable-warning=ExperimentalWarning scripts/smoke.mjs "$APP_ORIGIN"
+
+  production:
+    needs: staging
+    if: >-
+      !cancelled() && vars.FLY_PRODUCTION_APP != '' &&
+      (needs.staging.result == 'success' && github.event_name == 'workflow_run' || github.event_name == 'workflow_dispatch' && inputs.environment == 'production')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: production
+    env:
+      FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+      APP: ${{ vars.FLY_PRODUCTION_APP }}
+      APP_ORIGIN: ${{ vars.APP_ORIGIN }}
+      FILES_ORIGIN: ${{ vars.FILES_ORIGIN }}
+      WIDGET_ORIGIN: ${{ vars.WIDGET_ORIGIN }}
+    steps:
+      - *checkout
+      - *on-main
+      - *node
+      - *flyctl
+      - name: Copy the image that runs on staging
+        run: |
+          image="registry.fly.io/$APP:$RELEASE"
+          flyctl auth docker
+          if docker manifest inspect "$image" >/dev/null 2>&1; then echo "already there"; exit 0; fi
+          # Each token only reaches its own app, so the copy needs both.
+          FLY_API_TOKEN="$STAGING_TOKEN" flyctl auth docker
+          docker pull "registry.fly.io/$STAGING_APP:$RELEASE"
+          flyctl auth docker
+          docker tag "registry.fly.io/$STAGING_APP:$RELEASE" "$image"
+          docker push "$image"
+        env:
+          STAGING_APP: ${{ vars.FLY_STAGING_APP }}
+          STAGING_TOKEN: ${{ secrets.FLY_STAGING_READ_TOKEN }}
+      - name: Migrate and deploy
+        run: |
+          config="deploy/fly.$TARGET.toml"
+          flyctl config validate --strict --app "$APP" --config "$config"
+          flyctl deploy --app "$APP" --config "$config" --image "registry.fly.io/$APP:$RELEASE" --ha=false
+        env: { TARGET: production }
+      - *smoke

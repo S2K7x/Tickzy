@@ -1,0 +1,14 @@
+# Stands in for Fly's proxy: TLS, one hop, three host names to one process.
+{
+	local_certs
+	skip_install_trust
+	auto_https disable_redirects
+}
+app.tickzy.test:8443, widget.tickzy-widget.test:8443 {
+	tls internal
+	reverse_proxy web:8080
+}
+postmark.test:8443 {
+	tls internal
+	reverse_proxy postmark:8025
+}

@@ -49,6 +49,7 @@ export function realtimeGateway(opts: GatewayOptions) {
   const conns = new Map<number, Conn>();
   let nextId = 1;
   let listener: pg.PoolClient | null = null;
+  let retry: NodeJS.Timeout | null = null;
   let sweeper: NodeJS.Timeout | null = null;
   let stopped = false;
   const allowed = new Set(opts.allowedOrigins);
@@ -165,7 +166,8 @@ export function realtimeGateway(opts: GatewayOptions) {
     const l = listener;
     listener = null;
     l?.release(true);
-    if (!stopped) setTimeout(() => void listen(), 1000).unref();
+    // A lost connection can say so twice (event and failed query): one retry, or two listeners would announce everything twice.
+    if (!stopped) retry ??= setTimeout(() => { retry = null; void listen(); }, 1000).unref();
   }
 
   /** Every sweep: drop stale presence, close sockets whose session ended, drop workspaces the user left. */

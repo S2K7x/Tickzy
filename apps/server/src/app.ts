@@ -3,9 +3,8 @@ import swagger from "@fastify/swagger";
 import cookie from "@fastify/cookie";
 import websocket from "@fastify/websocket";
 import { jsonSchemaTransform, serializerCompiler, validatorCompiler } from "fastify-type-provider-zod";
-import { sql } from "drizzle-orm";
 import { newId } from "@tickzy/shared";
-import type { Database } from "@tickzy/db";
+import { pendingMigrations, type Database } from "@tickzy/db";
 import { allowedOrigins, trustProxySetting, type Config } from "./config.ts";
 import { MemoryRateLimitStore, registerRateLimitAfterAuth, registerRateLimitBeforeAuth, type RateLimitStore } from "./http/rate-limit.ts";
 import type { EmailTransport } from "./lib/email.ts";
@@ -16,12 +15,18 @@ import { createOidc } from "./modules/auth/oidc.ts";
 import { registerErrorHandling } from "./http/errors.ts";
 import { registerAuth } from "./http/auth.ts";
 import { workspaceRoutes } from "./modules/workspaces/routes.ts";
+import { privacyRoutes } from "./modules/privacy/routes.ts";
 import { auditRoutes } from "./modules/audit/routes.ts";
 import { memberRoutes } from "./modules/members/routes.ts";
 import { apiTokenRoutes } from "./modules/api-tokens/routes.ts";
 import { customerRoutes } from "./modules/customers/routes.ts";
 import { issueRoutes } from "./modules/issues/routes.ts";
 import { searchRoutes } from "./modules/search/routes.ts";
+import type { ErrorReporter } from "./lib/error-reporter.ts";
+import { loggerOptions } from "./lib/logging.ts";
+import { registerHttpMetrics, type Metrics } from "./lib/metrics.ts";
+import { clientErrorRoutes } from "./modules/ops/client-errors.ts";
+import { loadWebApp, webAppRoutes } from "./http/web-app.ts";
 import { registerSecurityHeaders } from "./http/security-headers.ts";
 import { taxonomyRoutes } from "./modules/taxonomy/routes.ts";
 import { slaRoutes } from "./modules/sla/routes.ts";
@@ -54,7 +59,7 @@ import { createApiTokenService } from "./modules/api-tokens/service.ts";
 
 export interface AppDeps {
   config: Pick<Config, "LOG_LEVEL" | "AUTH_DEV_MODE" | "APP_ORIGIN" | "ALLOWED_ORIGINS" | "COOKIE_SECURE" | "TRUST_PROXY" | "RATE_LIMIT_PER_MIN" | "RATE_LIMIT_IP_PER_MIN" | "RATE_LIMIT_AUTH_PER_MIN"> &
-    Partial<Pick<Config, "INGEST_PER_WORKSPACE_PER_MIN" | "INBOUND_EMAIL_DOMAIN" | "FILES_ORIGIN" | "FILES_SIGNING_SECRET" | "WIDGET_ORIGIN" | "NODE_ENV" | "EMAIL_FROM_ADDRESS" | "SLACK_CLIENT_ID" | "SLACK_CLIENT_SECRET" | "SLACK_API_URL" | "TOKEN_ENCRYPTION_KEYS" | "AI_PROVIDER" | "AI_MAX_MONTHLY_CAP_USD">> &
+    Partial<Pick<Config, "WEB_DIR" | "RELEASE" | "INGEST_PER_WORKSPACE_PER_MIN" | "INBOUND_EMAIL_DOMAIN" | "FILES_ORIGIN" | "FILES_SIGNING_SECRET" | "WIDGET_ORIGIN" | "NODE_ENV" | "EMAIL_FROM_ADDRESS" | "SLACK_CLIENT_ID" | "SLACK_CLIENT_SECRET" | "SLACK_API_URL" | "TOKEN_ENCRYPTION_KEYS" | "AI_PROVIDER" | "AI_MAX_MONTHLY_CAP_USD">> &
     Partial<Pick<Config, "GOOGLE_CLIENT_ID" | "GOOGLE_CLIENT_SECRET" | "GOOGLE_ISSUER" | "MICROSOFT_CLIENT_ID" | "MICROSOFT_CLIENT_SECRET" | "MICROSOFT_ISSUER">>;
   database: Database;
   email: EmailTransport;
@@ -77,19 +82,22 @@ export interface AppDeps {
   surfaces?: { api?: boolean; ingest?: boolean };
   /** Realtime revalidation interval (tests use a short one). */
   realtimeSweepMs?: number;
+  /** Error tracking and metrics (ADR-066). */
+  reporter?: ErrorReporter | null;
+  metrics?: Metrics | null;
   now?: () => number;
 }
 
-export async function buildApp({ config, database, email, rateLimitStore = new MemoryRateLimitStore(), now, channels = createDeliveryRegistry(), ingest = createIngestRegistry(), files = null, postmarkAccount = null, suppressions = null, slackApi, ai = null, surfaces = {}, realtimeSweepMs }: AppDeps): Promise<FastifyInstance> {
+export async function buildApp({ config, database, email, rateLimitStore = new MemoryRateLimitStore(), now, channels = createDeliveryRegistry(), ingest = createIngestRegistry(), files = null, postmarkAccount = null, suppressions = null, slackApi, ai = null, surfaces = {}, realtimeSweepMs, reporter = null, metrics = null }: AppDeps): Promise<FastifyInstance> {
   const serveApi = surfaces.api ?? true;
   const serveIngest = surfaces.ingest ?? true;
   const app = Fastify({
-    // Never log credentials or provider signatures (threat model TM-5); request bodies are not logged at all.
-    logger: config.LOG_LEVEL === "silent" ? false : { level: config.LOG_LEVEL, redact: ["req.headers.authorization", "req.headers.cookie", 'req.headers["x-slack-signature"]', 'req.headers["x-tickzy-signature"]'] },
+    logger: config.LOG_LEVEL === "silent" ? false : loggerOptions(config.LOG_LEVEL, reporter),
     genReqId: () => newId("request"),
     requestIdHeader: false,
     trustProxy: trustProxySetting(config.TRUST_PROXY),
   });
+  if (metrics) registerHttpMetrics(app, metrics);
   app.setValidatorCompiler(validatorCompiler);
   app.setSerializerCompiler(serializerCompiler);
   app.addHook("onSend", async (req, reply) => {
@@ -125,10 +133,17 @@ export async function buildApp({ config, database, email, rateLimitStore = new M
   registerAuth(app, { devMode: config.AUTH_DEV_MODE, sessions: auth, apiTokens, cookieSecure: config.COOKIE_SECURE, allowedOrigins: allowedOrigins(config) });
   registerRateLimitAfterAuth(app, limits, rateLimitStore, now);
 
-  app.get("/healthz", { schema: { hide: true } }, async () => ({ status: "ok" }));
-  app.get("/readyz", { schema: { hide: true } }, async (_req, reply) => {
+  app.get("/healthz", { schema: { hide: true } }, async () => ({ status: "ok", release: config.RELEASE ?? "dev" }));
+  // Ready = the database answers and has every migration this release needs (architecture §12).
+  let migrated = false;
+  app.get("/readyz", { schema: { hide: true } }, async (req, reply) => {
     try {
-      await database.db.execute(sql`SELECT 1`);
+      if (migrated) await database.pool.query("SELECT 1");
+      else {
+        const pending = await pendingMigrations(database.pool);
+        if (pending.length) { req.log.warn({ pending }, "not ready: migrations are missing"); return reply.code(503).send({ status: "migrations pending" }); }
+        migrated = true;
+      }
       return { status: "ready" };
     } catch {
       return reply.code(503).send({ status: "unavailable" });
@@ -151,6 +166,7 @@ export async function buildApp({ config, database, email, rateLimitStore = new M
   await app.register(oauthRoutes(oidc, auth, { cookieSecure: config.COOKIE_SECURE, publicOrigin }));
   await app.register(workspaceRoutes(database.db));
   await app.register(auditRoutes(database.db));
+  await app.register(privacyRoutes(database.db, { email, appOrigin: new URL(config.APP_ORIGIN).origin, files, allowUnscanned: config.NODE_ENV !== "production" }));
   await app.register(memberRoutes(database.db, { email, appOrigin: new URL(config.APP_ORIGIN).origin }));
   await app.register(apiTokenRoutes(database.db, apiTokens));
   await app.register(customerRoutes(database.db));
@@ -182,5 +198,7 @@ export async function buildApp({ config, database, email, rateLimitStore = new M
   await realtime.register(app);
   app.decorate("realtime", realtime);
   await app.register(messageRoutes(database.db, channels));
+  await app.register(clientErrorRoutes({ reporter, metrics, store: rateLimitStore, ...(now ? { now } : {}) }));
+  if (config.WEB_DIR) await app.register(webAppRoutes(loadWebApp(config.WEB_DIR, config.FILES_ORIGIN)));
   return app;
 }

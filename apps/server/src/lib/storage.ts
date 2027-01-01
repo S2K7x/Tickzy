@@ -1,3 +1,4 @@
+import type { Config } from "../config.ts";
 import { createHash } from "node:crypto";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -30,6 +31,8 @@ export function inboundFilesPrefix(workspaceId: string, channel: string, provide
 /** Files imported from one Slack connection (ADR-036): one prefix, so erasing the connection removes them all (ADR-044). */
 export const slackFilesPrefix = (workspaceId: string, connectionId: string) => `slack/${workspaceId.toLowerCase()}/${connectionId.toLowerCase()}`;
 export const slackFileKey = (workspaceId: string, connectionId: string, attachmentId: string) => `${slackFilesPrefix(workspaceId, connectionId)}/${attachmentId.toLowerCase()}`;
+/** Everything stored for one workspace lies under these (used when the workspace is deleted, ADR-064). */
+export const workspaceFilePrefixes = (workspaceId: string) => [`inbound/${workspaceId.toLowerCase()}`, `slack/${workspaceId.toLowerCase()}`];
 export const inboundFileKey = (prefix: string, position: number) => `${prefix}/${position}`;
 
 /**
@@ -70,7 +73,7 @@ export function createS3Store(opts: { endpoint: string; bucket: string; accessKe
     },
     async deletePrefix(prefix) {
       assertKey(prefix);
-      for (let page = 0; page < 100; page++) {
+      for (let page = 0; page < 10_000; page++) {
         const res = await call(`${base}?list-type=2&max-keys=1000&prefix=${encodeURIComponent(`${prefix}/`)}`, { method: "GET" });
         if (!res.ok) await fail("list", res);
         const xml = await res.text();
@@ -78,6 +81,7 @@ export function createS3Store(opts: { endpoint: string; bucket: string; accessKe
         for (const k of keys) await this.delete(k);
         if (!/<IsTruncated>true<\/IsTruncated>/.test(xml) || keys.length === 0) return;
       }
+      throw new Error("object store deletePrefix: too many objects under one prefix");
     },
   };
 }
@@ -101,4 +105,10 @@ export function createFsStore(root: string): ObjectStore {
     async delete(key) { await rm(file(key), { force: true }); },
     async deletePrefix(prefix) { await rm(file(prefix), { recursive: true, force: true }); },
   };
+}
+
+/** The store the configuration names; null when attachments are off. `loadConfig` already checked the S3 settings. */
+export function createObjectStore(config: Pick<Config, "ATTACHMENT_STORAGE" | "ATTACHMENT_FS_DIR" | "S3_ENDPOINT" | "S3_BUCKET" | "S3_ACCESS_KEY_ID" | "S3_SECRET_ACCESS_KEY" | "S3_REGION">): ObjectStore | null {
+  if (config.ATTACHMENT_STORAGE === "s3") return createS3Store({ endpoint: config.S3_ENDPOINT!, bucket: config.S3_BUCKET!, accessKeyId: config.S3_ACCESS_KEY_ID!, secretAccessKey: config.S3_SECRET_ACCESS_KEY!, region: config.S3_REGION });
+  return config.ATTACHMENT_STORAGE === "fs" ? createFsStore(config.ATTACHMENT_FS_DIR!) : null;
 }

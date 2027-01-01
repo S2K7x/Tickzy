@@ -24,9 +24,11 @@ import { WidgetSettings } from "./pages/settings/WidgetSettings.tsx";
 import { NotificationSettings } from "./pages/settings/NotificationSettings.tsx";
 import { BusinessHoursPage } from "./pages/settings/BusinessHours.tsx";
 import { SlaPoliciesPage } from "./pages/settings/SlaPolicies.tsx";
+import { PrivacyPage } from "./pages/settings/Privacy.tsx";
 import { TeamsPage } from "./pages/settings/Teams.tsx";
 import { Unsubscribe } from "./pages/Unsubscribe.tsx";
 import { useCurrentWorkspace, useSession, useSignOut } from "./lib/session.ts";
+import { reportError } from "./lib/report-error.ts";
 import { useTheme } from "./theme.ts";
 
 const PUBLIC_PATHS = new Set(["/sign-in", "/auth/verify", "/invite", "/unsubscribe"]);
@@ -36,6 +38,17 @@ function FullScreenMessage({ title, children }: { title: string; children?: Reac
     <div className="flex min-h-screen flex-col items-center justify-center gap-3 bg-bg px-4 text-center text-fg">
       <p role="status" className="m-0 text-sm text-muted">{title}</p>
       {children}
+    </div>
+  );
+}
+
+/** A screen that failed to render; the error has been reported (ADR-066). */
+function PageError() {
+  return (
+    <div role="alert" className="flex min-h-[60vh] flex-col items-center justify-center gap-3 px-4 text-center text-fg">
+      <p className="m-0 text-sm font-semibold">Something went wrong on this page.</p>
+      <p className="m-0 text-sm text-muted">The error was reported to us. Nothing you saved is lost.</p>
+      <button type="button" className="rounded-[10px] border border-line bg-surface px-4 py-2 text-sm font-semibold" onClick={() => window.location.reload()}>Reload the page</button>
     </div>
   );
 }
@@ -122,6 +135,7 @@ const routeTree = rootRoute.addChildren([
     createRoute({ getParentRoute: () => settingsRoute, path: "slack", component: SlackSettings }),
     createRoute({ getParentRoute: () => settingsRoute, path: "widget", component: WidgetSettings }),
     createRoute({ getParentRoute: () => settingsRoute, path: "notifications", component: NotificationSettings }),
+    createRoute({ getParentRoute: () => settingsRoute, path: "privacy", component: PrivacyPage }),
     createRoute({ getParentRoute: () => settingsRoute, path: "business-hours", component: BusinessHoursPage,
       validateSearch: (s: Record<string, unknown>): { schedule?: string } =>
         (typeof s.schedule === "string" && /^(?:new|bsc_[0-9A-HJKMNP-TV-Z]{26})$/.test(s.schedule) ? { schedule: s.schedule } : {}) }),
@@ -150,7 +164,7 @@ const routeTree = rootRoute.addChildren([
 ]);
 
 export function createAppRouter(history?: RouterHistory) {
-  return createRouter({ routeTree, ...(history ? { history } : {}) });
+  return createRouter({ routeTree, defaultErrorComponent: PageError, defaultOnCatch: reportError, ...(history ? { history } : {}) });
 }
 
 export const testHistory = (path = "/") => createMemoryHistory({ initialEntries: [path] });

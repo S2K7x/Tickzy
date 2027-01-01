@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createHmac, timingSafeEqual } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { eq } from "drizzle-orm";
 import { newId } from "@tickzy/shared";
 import { schema, withWorkspace, type Tx } from "@tickzy/db";
@@ -215,6 +216,30 @@ describe("processing (worker side)", () => {
       await worker.stop();
     }
   }, 30_000);
+
+  it("the runbook's way to process failed events again works, and adds nothing twice", async () => {
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- a file of this repository
+    const runbook = readFileSync(new URL("../../../../../docs/operations/runbooks/incident.md", import.meta.url), "utf8");
+    const again = [...runbook.matchAll(/```sql\n([\s\S]*?)```/g)].map((m) => m[1]!).find((q) => q.includes("UPDATE inbound_events"))!;
+    await t.owner.query("UPDATE inbound_events SET status = 'processed' WHERE status = 'failed'"); // left by the tests above
+    clock += 120_000; // a fresh minute of the workspace's budget
+    await send("slack", { event_id: "Ev_again", team: "T_ACME", text: "Please do not lose me" });
+    clock -= 120_000;
+    const ev = (await eventRow(wsA, "Ev_again"))!;
+    failTimes.set("Ev_again", 1);
+    await processInboundEvent(t.database.db, registry, { workspaceId: wsA, inboundEventId: ev.id, finalAttempt: true }, () => undefined);
+    expect((await eventRow(wsA, "Ev_again"))!.status).toBe("failed");
+    const messages = async () => Number((await t.owner.query("SELECT count(*)::int AS n FROM messages WHERE body_text = 'Please do not lose me'")).rows[0].n);
+    for (const round of [1, 2]) {
+      if (round === 2) await t.owner.query("UPDATE inbound_events SET status = 'failed' WHERE id = $1", [ev.id]); // it had got through after all
+      await t.owner.query(again);
+      const { rows } = await t.owner.query("SELECT type, payload FROM outbox ORDER BY id DESC LIMIT 1");
+      expect(rows[0]).toEqual({ type: "inbound.received", payload: { inbound_event_id: ev.id, channel: "slack" } });
+      await processInboundEvent(t.database.db, registry, { workspaceId: wsA, inboundEventId: ev.id, finalAttempt: false }, () => undefined);
+      expect((await eventRow(wsA, "Ev_again"))!.status).toBe("processed");
+      expect(await messages()).toBe(1);
+    }
+  });
 
   it("retention removes handled events older than the cut-off, never unprocessed ones", async () => {
     await send("slack", { event_id: "Ev_pending", team: "T_ACME" }); // no worker running now: stays "received"

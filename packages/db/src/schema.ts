@@ -25,6 +25,10 @@ export const workspaces = pgTable("workspaces", {
   region: text("region", { enum: ["us", "eu"] }).notNull().default("us"),
   createdAt: ts("created_at").notNull().defaultNow(),
   updatedAt: ts("updated_at").notNull().defaultNow(),
+  /** Set when an admin asked to delete the workspace (0039, ADR-064); all three are null otherwise. */
+  deletionRequestedAt: ts("deletion_requested_at"),
+  deletionRequestedBy: text("deletion_requested_by"),
+  deleteAfter: ts("delete_after"),
 });
 
 // Roles are defined once in @tickzy/shared/permissions (with the permission matrix) and re-exported here.

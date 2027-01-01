@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Link, useNavigate } from "@tanstack/react-router";
+import { Link, useNavigate, useRouter } from "@tanstack/react-router";
 import { useQueryClient } from "@tanstack/react-query";
 import { api } from "../lib/api.ts";
 import { SESSION_KEY } from "../lib/session.ts";
@@ -8,14 +8,14 @@ import { AuthLayout } from "./AuthLayout.tsx";
 
 // One verification per page load. The page can remount while the session refetches (and under StrictMode);
 // later mounts attach to the in-flight request instead of POSTing again — the token is single-use and has
-// already been removed from the URL by then.
+// already been removed from the URL by then. Loading the session belongs to it, so it happens once as well.
 let verification: Promise<unknown> | null = null;
 
-function verifyOnce(): Promise<unknown> {
+function verifyOnce(loadSession: () => Promise<unknown>): Promise<unknown> {
   const token = new URLSearchParams(window.location.hash.slice(1)).get("token");
   if (token) {
-    history.replaceState(null, "", window.location.pathname); // drop the token from the address bar/history
-    verification = api("/v1/auth/magic-link/verify", { method: "POST", body: { token } });
+    window.history.replaceState(null, "", window.location.pathname); // drop the token from the address bar/history
+    verification = api("/v1/auth/magic-link/verify", { method: "POST", body: { token } }).then(loadSession);
   }
   return verification ?? Promise.reject(new Error("This sign-in link is incomplete. Request a new one."));
 }
@@ -26,15 +26,17 @@ function verifyOnce(): Promise<unknown> {
  */
 export function VerifyLink() {
   const navigate = useNavigate();
+  const { history } = useRouter();
   const qc = useQueryClient();
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
-    verifyOnce()
+    verifyOnce(() => qc.invalidateQueries({ queryKey: SESSION_KEY }))
       .then(async () => {
-        if (!active) return;
-        await qc.invalidateQueries({ queryKey: SESSION_KEY });
+        // While the next page loads, this one can be mounted again for a moment: leaving a second time would reset that
+        // page and empty the form somebody is already filling in there.
+        if (!active || history.location.pathname !== "/auth/verify") return;
         await navigate({ to: pendingInviteToken() ? "/invite" : "/" }); // finish accepting an invitation first
       })
       .catch((err: Error) => {
@@ -43,7 +45,7 @@ export function VerifyLink() {
     return () => {
       active = false;
     };
-  }, [navigate, qc]);
+  }, [navigate, qc, history]);
 
   if (error) {
     return (

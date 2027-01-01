@@ -73,6 +73,8 @@ export interface Workspace {
   issue_prefix: string;
   region: string;
   created_at: string;
+  /** When the workspace will be deleted, if an admin asked for it (ADR-064). */
+  delete_after: string | null;
 }
 
 export type Role = "admin" | "agent" | "collaborator" | "viewer";

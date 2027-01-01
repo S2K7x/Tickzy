@@ -3,7 +3,7 @@ import { newId } from "@tickzy/shared";
 import { schema, withWorkspace, type Db, type Tx } from "@tickzy/db";
 import { SlackApiError, type SlackApi } from "../../lib/slack-api.ts";
 import { SlackFileError, type SlackFileDownload } from "../../lib/slack-files.ts";
-import { slackFileKey, type ObjectStore } from "../../lib/storage.ts";
+import { slackFileKey, workspaceFilePrefixes, type ObjectStore } from "../../lib/storage.ts";
 import { connectionContext, type Vault } from "../../lib/vault.ts";
 import { MAX_ATTACHMENT_BYTES, safeFilename } from "../email/inbound-channel.ts";
 
@@ -149,10 +149,10 @@ export async function importSlackFile(deps: SlackFileImportDeps, job: { workspac
   }
 }
 
-/** Worker (`purge-files`): deletes objects whose rows are gone. Only this workspace's Slack files can be named. */
-export async function purgeSlackFiles(store: ObjectStore, job: { workspaceId: string; payload: Record<string, unknown> }): Promise<void> {
-  const own = `slack/${job.workspaceId.toLowerCase()}/`;
+/** Worker (`purge-files`): deletes objects whose rows are gone. Only this workspace's own files can be named. */
+export async function purgeFiles(store: ObjectStore, job: { workspaceId: string; payload: Record<string, unknown> }): Promise<void> {
+  const own = workspaceFilePrefixes(job.workspaceId).map((p) => `${p}/`);
   const { keys, prefix } = job.payload;
-  for (const k of Array.isArray(keys) ? keys : []) if (typeof k === "string" && k.startsWith(own)) await store.delete(k);
-  if (typeof prefix === "string" && prefix.startsWith(own) && prefix.length > own.length) await store.deletePrefix(prefix);
+  for (const k of Array.isArray(keys) ? keys : []) if (typeof k === "string" && own.some((o) => k.startsWith(o))) await store.delete(k);
+  if (typeof prefix === "string" && own.some((o) => prefix.startsWith(o) && prefix.length > o.length)) await store.deletePrefix(prefix);
 }

@@ -212,11 +212,13 @@ _Postmark calls (T-303) go to an operator-configured host (https enforced in pro
 ## 9. Platform & operations
 | Area | Threat | Control | Status |
 |---|---|---|---|
-| Secrets | Secrets in the repository or images | Env/secret manager only (SEC-12); `.env` git-ignored; secret scanning of every tracked file on every push (`pnpm secrets`, ADR-030) | existing (T-112; history scan not yet — ADR-030 limits) |
+| Secrets | Secrets in the repository or images | Env/secret manager only (SEC-12); `.env` git-ignored; secret scanning of every tracked file on every push (`pnpm secrets`, ADR-030) | existing (T-112; whole history on every run, T-604) |
 | Supply chain | Vulnerable or malicious dependencies | Lockfile; pinned versions ≥ 2 weeks old; dependency audit failing on high/critical + SAST lint rules in CI (SEC-13, ADR-030); first audit found and fixed a high DoS advisory in `ws` (realtime) | existing (T-112) |
-| Backups | Backups leak or cannot restore | Provider-encrypted backups; restore drill before design partners (pipeline 7) | planned (Stage 7) |
-| Logging | PII in logs | Structured logs with ids, not message bodies; redaction list kept with new providers | existing / extend (TM-5) |
-| Deletion | Data kept after a customer leaves | Workspace deletion and export (database.md §4) | planned (GA) |
+| Backups | Backups leak or cannot restore | Encrypted for a key that is on no server, stored with another provider, 30 days; restore drill in CI (ADR-065) | built; on real services with the first deployment |
+| Logging | PII in logs | Structured logs with ids, not message bodies; redaction list kept with new providers | existing; failed SQL parameters, tokens and addresses scrubbed from logs and error reports (ADR-066) |
+| Runtime | A hole in the application gives the database owner's rights | `web` and `worker` start without the owner's password (ADR-065) | existing |
+| Error tracking | Personal data at Sentry; fake browser errors flood it | Own reporter with an allow-list; browser errors through our origin, limited (ADR-066) | existing |
+| Deletion | Data kept after a customer leaves | Workspace deletion and export (database.md §4) | existing (T-608, ADR-064) |
 
 ## 10. Risk register (new items from this model)
 
@@ -225,13 +227,13 @@ _Postmark calls (T-303) go to an operator-configured host (https enforced in pro
 | TM-1 | In-memory rate limits allow N× limits on N nodes | Low now · Medium | Shared store before a second API node (ADR-023) |
 | TM-2 | In-house auth code not yet reviewed by a second person | Medium · High | Founder review before design partners; external pentest before GA |
 | TM-3 | Workspace chosen by client header | Low · High | Keep `requireMember` the only entry; tests exist |
-| TM-4 | No security headers (CSP, HSTS, frame-ancestors, nosniff, no-store) | — | **Mitigated 2026-11-24** (T-110, ADR-029); production hosting must send the web headers (`docs/operations/security-headers.md`) |
+| TM-4 | No security headers (CSP, HSTS, frame-ancestors, nosniff, no-store) | — | **Mitigated 2026-11-24** (T-110, ADR-029); in production the server sends the web headers itself (ADR-065) |
 | TM-5 | Webhook bodies / provider signatures could be logged | Low · Medium | **Partly mitigated** (T-301): request bodies are never logged, signature headers redacted, processing errors stored as messages only; extend the redaction list with each provider (T-302/T-305) |
 | TM-6 | Email sender spoofing | Medium · High | **Mitigated** (T-302a): DKIM-alignment verification, flags, no domain mapping, token-only threading for unverified senders; residual: spoofing an existing contact is flagged, not blocked |
 | TM-7 | Malicious/tracking email HTML | Low | **Mitigated** (T-302b-1, ADR-035): formatting rendered from an allowlisted tree, never HTML; remote images off. Remaining: attachments (T-302b-2) |
 | TM-8 | Slack ToS: training / cross-org benefit / retention | Medium · High (platform ban) | Provenance + per-tenant AI + retention; **legal review (founder) before Slack GA** |
 | TM-9 | SSRF through any outbound URL | — | **Mitigated 2026-11-24/26** (T-111: `safeFetch`, 38 tests incl. rebinding, redirects, IPv6-embedded IPv4, TLS hostname checks). Every M3/M5 caller with a customer-controlled URL (email images, Slack file downloads, knowledge crawler, webhooks) must use it — code review item |
-| TM-10 | No dependency/secret scanning or SAST in CI | — | **Mitigated 2026-11-24** (T-112, ADR-030); git-history scan and CodeQL not in place (ADR-030 limits) |
+| TM-10 | No dependency/secret scanning or SAST in CI | — | **Mitigated 2026-11-24** (T-112, ADR-030); history and image scans since T-604; CodeQL not in place (ADR-030 limits) |
 | TM-11 | Widget impersonation of end users | Medium · High | HMAC identity in T-308; unsigned = anonymous |
 | TM-13 | Shared sender address: one workspace's complaints hurt every workspace's deliverability | Medium · Medium | **Reduced** (T-303b-1): workspaces can send from their own verified domain; those without one still share the operator sender. Option: a Postmark message stream per workspace if isolation is needed |
 | TM-12 | Prompt injection / AI cost abuse | High · Medium | **Partly mitigated** (T-501a: data position, no tools, hard spend cap; T-502a: limits on automatic runs, triage can only pick from lists the team controls); the draft validator (T-505) remains |

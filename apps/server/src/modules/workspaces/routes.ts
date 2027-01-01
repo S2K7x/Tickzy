@@ -12,6 +12,7 @@ const Workspace = z.object({
   issue_prefix: z.string(),
   region: z.enum(["us", "eu"]),
   created_at: z.string(),
+  delete_after: z.string().nullable(),
 });
 const Name = z.string().trim().min(1).max(80);
 const Slug = z.string().regex(/^[a-z0-9](?:[a-z0-9-]{1,38}[a-z0-9])$/, "3–40 chars: lowercase letters, digits, hyphens");

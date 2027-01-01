@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { parseDsn } from "./lib/error-reporter.ts";
 import { parseKeyring } from "./lib/vault.ts";
 import { SLACK_FILES_ORIGIN } from "./lib/slack-files.ts";
 
@@ -9,6 +10,16 @@ const ConfigSchema = z
     HOST: z.string().default("0.0.0.0"),
     LOG_LEVEL: z.enum(["fatal", "error", "warn", "info", "debug", "trace", "silent"]).default("info"),
     DATABASE_URL: z.string().url(),
+    /** Folder of the built web app (ADR-065): served by the api/web roles on APP_ORIGIN. Unset in development (Vite serves it). */
+    WEB_DIR: z.string().min(1).optional(),
+    /** What is running (the git commit), set by the image build; shown by /healthz. */
+    RELEASE: z.string().regex(/^[\w.-]{1,64}$/).default("dev"),
+    /** Where this runs, for error reports and metrics: "staging", "production"… */
+    ENVIRONMENT: z.string().regex(/^[\w-]{1,40}$/).default("development"),
+    /** Error tracking (ADR-066): the project's DSN. Unset = errors are only logged. */
+    SENTRY_DSN: z.url().optional(),
+    /** Prometheus metrics on a port of their own, never on the public one. Unset = off. */
+    METRICS_PORT: z.coerce.number().int().min(1).max(65535).optional(),
     AUTH_DEV_MODE: z
       .enum(["true", "false"])
       .default("false")
@@ -104,6 +115,16 @@ const ConfigSchema = z
   .superRefine((c, ctx) => {
     if (c.NODE_ENV === "production" && c.AUTH_DEV_MODE) {
       ctx.addIssue({ code: "custom", path: ["AUTH_DEV_MODE"], message: "AUTH_DEV_MODE must never be enabled in production" });
+    }
+    if (c.NODE_ENV === "production" && !c.APP_ORIGIN.startsWith("https://")) {
+      ctx.addIssue({ code: "custom", path: ["APP_ORIGIN"], message: "APP_ORIGIN must be set, with https, in production" });
+    }
+    if (c.SENTRY_DSN) {
+      try { parseDsn(c.SENTRY_DSN); } catch (err) { ctx.addIssue({ code: "custom", path: ["SENTRY_DSN"], message: (err as Error).message }); }
+      if (c.NODE_ENV === "production" && !c.SENTRY_DSN.startsWith("https://")) ctx.addIssue({ code: "custom", path: ["SENTRY_DSN"], message: "SENTRY_DSN must use https in production" });
+    }
+    if (c.METRICS_PORT !== undefined && c.METRICS_PORT === c.PORT) {
+      ctx.addIssue({ code: "custom", path: ["METRICS_PORT"], message: "METRICS_PORT must not be the public port" });
     }
     if (c.NODE_ENV === "production" && c.EMAIL_TRANSPORT === "console") {
       ctx.addIssue({ code: "custom", path: ["EMAIL_TRANSPORT"], message: "console email transport is for development only; use EMAIL_TRANSPORT=postmark" });

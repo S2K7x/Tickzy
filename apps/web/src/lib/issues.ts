@@ -54,8 +54,8 @@ export interface MessageMeta {
   spam_complaint?: boolean;
   /** Remote images removed from a formatted email (tracking / IP leak, ADR-035). */
   images_blocked?: number;
-  /** ADR-044: the text came from a Slack workspace that was disconnected, and was erased. */
-  erased?: "slack_disconnected";
+  /** Why the text is gone: its Slack workspace was disconnected (ADR-044), or the person asked to be forgotten (ADR-064). */
+  erased?: "slack_disconnected" | "contact_erased";
   /** The Slack thread the message belongs to (ADR-054). */
   slack_thread_ts?: string;
   /** Who posted our reply in Slack: the agent themselves or the Tickzy app, and why not the agent (ADR-056). */

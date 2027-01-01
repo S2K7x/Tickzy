@@ -3,8 +3,9 @@
 The API sets its own headers (`apps/server/src/http/security-headers.ts`) — nothing to configure, except that HSTS is
 only sent when `COOKIE_SECURE=true` (required in production).
 
-The **web app** is static files; whatever serves them (CDN, Fly static, a reverse proxy) **must** send, on every
-response, exactly the headers in `apps/web/security-headers.ts` (`WEB_SECURITY_HEADERS`) — at the time of writing:
+The **web app** is served by the server itself in production (`WEB_DIR`, ADR-065) with the headers of
+`packages/shared/src/web-security.ts`; `scripts/smoke.mjs` compares them after every deployment. Anything else that
+ever serves it (a CDN, a proxy) must send exactly the same:
 
 | Header | Value |
 |---|---|

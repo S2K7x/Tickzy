@@ -33,6 +33,8 @@ describe("Settings › Slack", () => {
     fireEvent.click(screen.getByRole("button", { name: "Disconnect Slack" }));
     fireEvent.click(screen.getByRole("button", { name: "Confirm disconnect" }));
     expect(await screen.findByRole("button", { name: "Connect Slack" })).toBeTruthy();
+    // The authorisation Slack's API terms ask for: what is stored, and until when.
+    expect(screen.getByText(/By connecting, you allow Tickzy to store the messages and files.*erased 30 days after you disconnect/)).toBeTruthy();
     expect(calls.some((c) => c.method === "DELETE")).toBe(true);
   });
 
