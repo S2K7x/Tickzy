@@ -83,7 +83,8 @@ export function createPostmarkClient(opts: { serverToken: string; baseUrl?: stri
       const res = await doFetch(`${base}/email`, {
         method: "POST",
         headers: { "content-type": "application/json", accept: "application/json", "x-postmark-server-token": opts.serverToken },
-        body: JSON.stringify({ MessageStream: STREAM, ...email, Subject: oneLine(email.Subject), From: oneLine(email.From), To: oneLine(email.To) }),
+        // Never tracking pixels or rewritten links, whatever the server is set to at Postmark (promised in docs/legal/privacy-policy.md).
+        body: JSON.stringify({ MessageStream: STREAM, TrackOpens: false, TrackLinks: "None", ...email, Subject: oneLine(email.Subject), From: oneLine(email.From), To: oneLine(email.To) }),
         signal: AbortSignal.timeout(opts.timeoutMs ?? 15_000),
       });
       const body = (await res.json().catch(() => ({}))) as { MessageID?: string; ErrorCode?: number; Message?: string };

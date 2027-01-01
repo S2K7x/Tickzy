@@ -20,9 +20,9 @@ Everything was rehearsed locally and in CI with the real image (`scripts/rehears
    - Database `tickzy`. The project's default role (`neondb_owner`) is the **owner**: it may create roles and bypass row security, which the migrations need. The application never gets it.
    - Production: **turn off scale to zero**, set the history retention (point-in-time restore) to at least 7 days.
    - Use the **direct** host, not the one with `-pooler`: the app keeps `LISTEN` connections and session settings.
-3. **Cloudflare R2**, EU jurisdiction: a private bucket for attachments and, with a separate token, one for backups. Add to the backup bucket a lifecycle rule that deletes `db/` and `files-removed/` after 30 days and a bucket lock of 30 days on `db/`, so that a stolen token cannot delete the backups.
+3. **Cloudflare R2**: choose *Specify jurisdiction → European Union* when creating each bucket (it cannot be changed later, and a "location hint" is no guarantee). Such buckets answer only at `https://<account-id>.eu.r2.cloudflarestorage.com`: use that address for `S3_ENDPOINT` and the two `RCLONE_CONFIG_*_ENDPOINT`. A private bucket for attachments and, with a separate token, one for backups. Add to the backup bucket a lifecycle rule that deletes `db/` and `files-removed/` after 30 days and a bucket lock of 30 days on `db/`, so that a stolen token cannot delete the backups.
 4. **Fly.io**, an organisation with a payment method, two-factor sign-in for everybody.
-5. **Sentry** project (Node), EU region. **Postmark**: see `.env.example`; **Google/Microsoft**: `sign-in-providers.md`; **Slack**: `slack-app.md`.
+5. **Sentry** project (Node), EU region. **Postmark** (stores emails in the **United States** for 45 days; the Retention Add-on lowers it to 7): see `.env.example`; **Google/Microsoft**: `sign-in-providers.md`; **Slack**: `slack-app.md`.
 
 ## 2. Create the apps
 For each environment (`staging`, then `production`). App names are global on Fly: if one is taken choose another and use it everywhere below.

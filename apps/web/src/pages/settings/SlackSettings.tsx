@@ -113,6 +113,7 @@ export function SlackSettings({ returnTo }: { returnTo?: "setup" } = {}) {
         {q.data?.configured && !c && (
           <>
             <p className="m-0 text-sm">Tickzy asks only for what it needs: read channel lists and messages where it is invited, post replies, and look up who wrote a message. Tokens are stored encrypted.</p>
+            <p className="m-0 text-sm text-muted">By connecting, you allow Tickzy to store the messages and files of the channels you enable, with their authors' names and email addresses, for your team to answer. They are never used to train AI models, and are erased 30 days after you disconnect.</p>
             <button type="button" className={`${primaryButton} self-start`} disabled={busy} onClick={() => void connect()}>Connect Slack</button>
           </>
         )}
