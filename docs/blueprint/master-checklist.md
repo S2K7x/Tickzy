@@ -26,9 +26,9 @@ Every strategy commitment must map to at least one requirement and task. ⬜ not
 | Module 11 Typed signed webhooks | FR-11.2 | T-603 | ⬜ |
 | Responsive mobile + light/dark | NFR-5, NFR-6 | T-010 ✅, T-209a ✅, T-212 ✅ (design system v2), T-406a ✅ (Performance at 1440/390, light/dark axe), T-406b ✅ (attention lists at 1440/390, light/dark axe) | 🟡 |
 | Slack ToS compliance (provenance, no training) | NFR-4 | T-202 (`source` column), T-310, legal review | ⬜ |
-| Security baseline | SEC-1–14 | T-604 + per task | ⬜ |
-| Reliability (no lost messages) | NFR-2 | T-009 ✅ (outbox), T-301, T-605 | 🟡 |
-| Observability | NFR-7 | T-005, T-605 | ⬜ |
-| Deploy & backups | — | T-011, T-606 | ⬜ |
+| Security baseline | SEC-1–14 | T-604 ✅ + per task | 🟡 (founder review, pentest) |
+| Reliability (no lost messages) | NFR-2 | T-009 ✅ (outbox), T-301 ✅, T-605 ✅ (load test with a killed worker) | 🟡 (repeat on staging) |
+| Observability | NFR-7 | T-005 ✅, T-605 ✅ | 🟡 (live once deployed) |
+| Deploy & backups | — | T-011 ✅, T-606 (rehearsed, not deployed) | 🟡 |
 | GA items (agent live, backtests, workflows, problems, portal, SSO, CRM, importers, billing, EU, MCP, Marketplace, SOC 2) | FR-6, 7.7–7.9, 8.3, 9.2, 11.3, 12, 1.8 | Phase B epics E20–E34 | ⬜ |
 | Pricing (no paywalls, free collaborators, AI cap) | FR-12 | E29 | ⬜ |

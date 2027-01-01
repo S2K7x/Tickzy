@@ -13,6 +13,7 @@ Codes: `unauthenticated` 401, `forbidden` 403, `not_found` 404, `validation_fail
 | Method & path | Purpose | Permission | Milestone |
 |---|---|---|---|
 | GET `/healthz`, `/readyz` | liveness / readiness | public | M0 |
+| POST `/v1/client-errors` | errors of the web app, sent by the app itself (ADR-066; Origin-checked, rate-limited, scrubbed) → 204 | public | M6 ✅ |
 | POST `/v1/workspaces` | create workspace (caller becomes admin) | authenticated user | M0 |
 | GET `/v1/workspaces/current` | current workspace | member | M0 |
 | PATCH `/v1/workspaces/current` | update name/prefix (`delete_after`: when the workspace will be deleted, or null) | `workspace:manage` | M0 |

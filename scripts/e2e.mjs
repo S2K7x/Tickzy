@@ -8,6 +8,7 @@ import { spawn } from "node:child_process";
 import { createWriteStream, mkdirSync, openSync, readFileSync, rmSync } from "node:fs";
 import path from "node:path";
 import pg from "../packages/db/node_modules/pg/lib/index.js";
+import { appUrlFrom } from "../packages/db/src/testing.ts";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
 const key = "k1:MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDE="; // 32 digits: a key for tests only
@@ -66,18 +67,17 @@ await admin.query(`DROP DATABASE IF EXISTS ${database} WITH (FORCE)`);
 await admin.query(`CREATE DATABASE ${database}`);
 await admin.end();
 ownerUrl.pathname = `/${database}`;
-const appUrl = new URL(ownerUrl);
-appUrl.username = "tickzy_app"; appUrl.password = "tickzy_app";
+const appUrl = appUrlFrom(ownerUrl.toString());
 
 let failed = 0;
 try {
-  if (await start("migrate", "node", ["packages/db/src/cli/migrate.ts"], { env: { ...process.env, DATABASE_OWNER_URL: ownerUrl.toString() } }).done) throw new Error(`migrations failed\n${log("migrate")}`);
+  if (await start("migrate", "node", ["packages/db/src/cli/migrate.ts", "--app-login"], { env: { ...process.env, DATABASE_OWNER_URL: ownerUrl.toString(), DATABASE_URL: appUrl } }).done) throw new Error(`migrations failed\n${log("migrate")}`);
   let issuer;
   if (oidc) {
     start("oidc", "node", ["apps/server/scripts/mock-oidc.ts", "e2e-client", "e2e-secret"]);
     await until("the sign-in provider", async () => (issuer = log("oidc").split("\n").find((l) => l.startsWith("http"))));
   }
-  const server = { ...process.env, ...env, DATABASE_URL: appUrl.toString(), COOKIE_SECURE: "false", APP_ORIGIN: "http://localhost:4173", RATE_LIMIT_AUTH_PER_MIN: "1000", ...(env.ATTACHMENT_STORAGE && { ATTACHMENT_FS_DIR: path.join(out, "attachments") }),
+  const server = { ...process.env, ...env, DATABASE_URL: appUrl, COOKIE_SECURE: "false", APP_ORIGIN: "http://localhost:4173", RATE_LIMIT_AUTH_PER_MIN: "1000", ...(env.ATTACHMENT_STORAGE && { ATTACHMENT_FS_DIR: path.join(out, "attachments") }),
     ...(issuer && { GOOGLE_ISSUER: issuer, MICROSOFT_ISSUER: issuer, GOOGLE_CLIENT_ID: "e2e-client", GOOGLE_CLIENT_SECRET: "e2e-secret", MICROSOFT_CLIENT_ID: "e2e-client", MICROSOFT_CLIENT_SECRET: "e2e-secret" }) };
   delete server.DATABASE_OWNER_URL;
   let running;

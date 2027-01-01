@@ -117,9 +117,9 @@
 | T-601 | P0 | L | T-204 | Linear integration (OAuth, create/link, webhook status sync → Blocked / close-the-loop) | FR-9.1 | integration with fake |
 | T-602 | P0 | L | T-601 | Jira Cloud integration (same contract) | FR-9.1 | |
 | T-603 | P0 | M | T-009 | Outbound webhooks (catalogue, signing, retries, delivery log, replay) | FR-11.2 | integration |
-| T-604 | P0 | M | all | Security hardening pass (SEC-1…14), dependency scan, pen-test checklist | checklist complete | security tests |
-| T-605 | P0 | M | all | Load test ingestion (k6), SLOs & dashboards, alerting | NFR-1/2 met | load report |
-| T-606 | P0 | M | all | Deploy pipeline (Fly.io + Neon), backups/restore drill, runbooks | restore tested | drill log |
+| T-604 | P0 | M | all | Security hardening pass (SEC-1…14), dependency scan, pen-test checklist | checklist complete | security tests ✅ done 2027-01-01 (`docs/security/security-review.md`: SEC-1…14 with evidence, pen-test checklist; browser suites, image and history scans in CI). Open: founder review of auth, external pentest |
+| T-605 | P0 | M | all | Load test ingestion (k6), SLOs & dashboards, alerting | NFR-1/2 met | load report ✅ done 2027-01-01 (ADR-066; `docs/operations/load-test.md`, `slo.md`). Open: repeat on staging; external uptime check (founder) |
+| T-606 | P0 | M | all | Deploy pipeline (Fly.io + Neon), backups/restore drill, runbooks | restore tested | drill log 🟡 built and rehearsed 2027-01-01 (ADR-065; `docs/operations/deployment.md`, `runbooks/`). Open: first deployment and restore on real Fly/Neon/R2 accounts (founder: `mise-en-production.md`) |
 | T-608 | P0 | M | T-203, T-310a | Personal data: export and erase a customer, export and delete a workspace | NFR-4 | every table searched for traces; isolation; browser ✅ done 2027-01-01 (ADR-064; migration 0039; `docs/operations/data-protection.md`) |
 | T-607 | P0 | S | all | Design-partner onboarding kit & feedback loop | 5 partners live | — |
 
