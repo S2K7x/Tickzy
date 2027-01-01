@@ -30,7 +30,8 @@ const { check, axeCheck, noOverflow, logSize, waitForLink, signIn, signUpWithWor
   await admin.getByLabel("Role", { exact: true }).selectOption("agent");
   await admin.getByRole("button", { name: "Send invite" }).click();
   await admin.getByText(`Invitation sent to ${mateEmail}.`).waitFor();
-  check(await admin.getByRole("button", { name: `Revoke invitation to ${mateEmail}` }).isVisible(), "pending invitation listed");
+  await admin.getByRole("button", { name: `Revoke invitation to ${mateEmail}` }).waitFor(); // the list is read again after the notice
+  check(true, "pending invitation listed");
   await axeCheck(admin, "members (admin, light)");
   await admin.screenshot({ path: path.join(shots, "members-1280.png"), fullPage: true });
   const inviteLink = await waitForLink(mateEmail, "invite", mark);

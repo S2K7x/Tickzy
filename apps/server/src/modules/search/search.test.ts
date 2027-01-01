@@ -129,6 +129,16 @@ describe("search (FR-3.8, T-207)", () => {
     expect(titles.rows).toEqual([]);
   });
 
+  it("keeps the best and newest matches when there are more than the limit", async () => {
+    const hits = (limit: number) => withWorkspace(t.database.db, { workspaceId: ws }, async (tx) => (await tx.execute(
+      sql`SELECT h.issue_id, h.rank, m.created_at FROM search_message_hits('webhook or export or invoice', false, NULL, NULL, ${limit}) WITH ORDINALITY AS h(issue_id, message_id, rank, n) JOIN messages m ON m.id = h.message_id ORDER BY h.n`)).rows as { issue_id: string; rank: number; created_at: string }[]);
+    const all = await hits(100);
+    expect(all.length).toBeGreaterThan(1);
+    const order = [...all].sort((a, b) => b.rank - a.rank || +new Date(b.created_at) - +new Date(a.created_at));
+    expect(all.map((h) => h.issue_id)).toEqual(order.map((h) => h.issue_id));
+    expect((await hits(1)).map((h) => h.issue_id)).toEqual([all[0]!.issue_id]);
+  });
+
   it("reports whether search runs with its full-text index", async () => {
     const { rows: [su] } = await t.owner.query("SELECT rolsuper FROM pg_roles WHERE rolname = current_user");
     expect(await searchIndexAvailable(t.database.db)).toBe(su.rolsuper === true); // the test owner can create tickzy_system

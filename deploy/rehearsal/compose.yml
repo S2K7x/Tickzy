@@ -5,6 +5,9 @@ name: tickzy-rehearsal
 x-app: &app
   image: ${IMAGE:?the image to run}
   init: true
+  # The load test sets these to the size of a small Fly machine.
+  cpus: ${APP_CPUS:-4}
+  mem_limit: ${APP_MEMORY:-2g}
   environment: &env
     DATABASE_URL: postgres://tickzy_app:rehearsal-app-password@${DB_HOST:-db}:5432/tickzy
     APP_ORIGIN: https://app.tickzy.test:8443
@@ -19,6 +22,10 @@ x-app: &app
     POSTMARK_INBOUND_PASSWORD: rehearsal-inbound-password-000
     NODE_EXTRA_CA_CERTS: /ca/caddy/pki/authorities/local/root.crt
     RATE_LIMIT_AUTH_PER_MIN: "1000"
+    # Every simulated person comes from one address here.
+    RATE_LIMIT_PER_MIN: ${RATE_LIMIT:-600}
+    RATE_LIMIT_IP_PER_MIN: ${RATE_LIMIT:-1200}
+    INGEST_PER_WORKSPACE_PER_MIN: ${RATE_LIMIT:-600}
   volumes: ["ca:/ca:ro"]
   depends_on: { proxy: { condition: service_healthy } }
 services:

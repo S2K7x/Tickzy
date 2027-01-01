@@ -310,17 +310,20 @@ export function createIssuesService(db: Db, opts: IssuesServiceOptions = {}) {
           mineId = m?.id ?? null;
         }
         const OPEN = sql`status_category IN ('triage','waiting_on_us','waiting_on_customer','blocked')`;
-        const c = (await tx.execute(sql`SELECT
+        const c = (await tx.execute(sql`
+          -- The bounds are worked out once, not for every issue; breaching starts from the few issues that owe something.
+          WITH days AS MATERIALIZED (SELECT date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' AS today, (date_trunc('day', now() AT TIME ZONE 'UTC') - interval '1 day') AT TIME ZONE 'UTC' AS yesterday)
+          SELECT
             count(*) FILTER (WHERE ${OPEN})::int AS open,
             count(*) FILTER (WHERE status_category IN ('triage','waiting_on_us'))::int AS on_us,
             count(*) FILTER (WHERE status_category = 'waiting_on_customer')::int AS on_customer,
             count(*) FILTER (WHERE ${OPEN} AND assignee_membership_id = ${mineId ?? ""})::int AS mine,
             count(*) FILTER (WHERE ${OPEN} AND assignee_membership_id IS NULL)::int AS unassigned,
-            count(*) FILTER (WHERE ${breachingCondition()})::int AS breaching,
+            (SELECT count(*) FROM issues WHERE ${breachingCondition()})::int AS breaching,
             count(*) FILTER (WHERE status_category IN ('resolved','closed'))::int AS done,
-            count(*) FILTER (WHERE status_category <> 'ignored' AND merged_into_issue_id IS NULL AND created_at >= date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC')::int AS new_today,
-            count(*) FILTER (WHERE status_category <> 'ignored' AND merged_into_issue_id IS NULL AND created_at >= (date_trunc('day', now() AT TIME ZONE 'UTC') - interval '1 day') AT TIME ZONE 'UTC'
-                             AND created_at < date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC')::int AS new_yesterday,
+            count(*) FILTER (WHERE status_category <> 'ignored' AND merged_into_issue_id IS NULL AND created_at >= (SELECT today FROM days))::int AS new_today,
+            count(*) FILTER (WHERE status_category <> 'ignored' AND merged_into_issue_id IS NULL AND created_at >= (SELECT yesterday FROM days)
+                             AND created_at < (SELECT today FROM days))::int AS new_yesterday,
             extract(epoch FROM avg(now() - coalesce(last_customer_message_at, created_at)) FILTER (WHERE status_category IN ('triage','waiting_on_us')))::float AS avg_wait,
             count(*) FILTER (WHERE merged_into_issue_id IS NULL AND resolved_at >= now() - interval '7 days')::int AS resolved_7d,
             count(*) FILTER (WHERE merged_into_issue_id IS NULL AND resolved_at >= now() - interval '14 days' AND resolved_at < now() - interval '7 days')::int AS resolved_prev_7d,
@@ -328,14 +331,20 @@ export function createIssuesService(db: Db, opts: IssuesServiceOptions = {}) {
               FILTER (WHERE merged_into_issue_id IS NULL AND first_response_at >= now() - interval '7 days')::float AS median_frt
           FROM issues`)).rows[0] as Record<string, number | null>;
         const series = (await tx.execute(sql`
-          WITH days AS (SELECT generate_series(date_trunc('day', now() AT TIME ZONE 'UTC') - interval '13 days', date_trunc('day', now() AT TIME ZONE 'UTC'), interval '1 day') AS d)
-          SELECT to_char(d, 'YYYY-MM-DD') AS day,
-            (SELECT count(*) FROM issues i WHERE i.status_category <> 'ignored' AND i.merged_into_issue_id IS NULL AND (i.created_at AT TIME ZONE 'UTC') >= d AND (i.created_at AT TIME ZONE 'UTC') < d + interval '1 day')::int AS created,
-            (SELECT count(*) FROM issues i WHERE i.merged_into_issue_id IS NULL AND (i.resolved_at AT TIME ZONE 'UTC') >= d AND (i.resolved_at AT TIME ZONE 'UTC') < d + interval '1 day')::int AS resolved,
-            (SELECT count(*) FROM issues i WHERE i.merged_into_issue_id IS NULL AND (i.first_response_at AT TIME ZONE 'UTC') >= d AND (i.first_response_at AT TIME ZONE 'UTC') < d + interval '1 day')::int AS first_responses,
-            (SELECT count(*) FROM messages m WHERE m.direction = 'in' AND (m.created_at AT TIME ZONE 'UTC') >= d AND (m.created_at AT TIME ZONE 'UTC') < d + interval '1 day')::int AS customer_messages,
-            (SELECT count(*) FROM messages m WHERE m.direction = 'out' AND m.visibility = 'public' AND (m.created_at AT TIME ZONE 'UTC') >= d AND (m.created_at AT TIME ZONE 'UTC') < d + interval '1 day')::int AS team_replies
-          FROM days ORDER BY d`)).rows as IssueStats["series"];
+          WITH days AS (SELECT generate_series(date_trunc('day', now() AT TIME ZONE 'UTC') - interval '13 days', date_trunc('day', now() AT TIME ZONE 'UTC'), interval '1 day') AS d),
+          -- One pass per table, from an index on the time: a subquery per day read every message 28 times (load test, T-605).
+          span AS MATERIALIZED (SELECT min(d) AT TIME ZONE 'UTC' AS since FROM days),
+          created AS (SELECT date_trunc('day', created_at AT TIME ZONE 'UTC') AS d, count(*)::int AS n FROM issues
+            WHERE status_category <> 'ignored' AND merged_into_issue_id IS NULL AND created_at >= (SELECT since FROM span) GROUP BY 1),
+          resolved AS (SELECT date_trunc('day', resolved_at AT TIME ZONE 'UTC') AS d, count(*)::int AS n FROM issues
+            WHERE merged_into_issue_id IS NULL AND resolved_at >= (SELECT since FROM span) GROUP BY 1),
+          responded AS (SELECT date_trunc('day', first_response_at AT TIME ZONE 'UTC') AS d, count(*)::int AS n FROM issues
+            WHERE merged_into_issue_id IS NULL AND first_response_at >= (SELECT since FROM span) GROUP BY 1),
+          written AS (SELECT date_trunc('day', created_at AT TIME ZONE 'UTC') AS d, count(*) FILTER (WHERE direction = 'in')::int AS customer,
+              count(*) FILTER (WHERE direction = 'out' AND visibility = 'public')::int AS team FROM messages WHERE created_at >= (SELECT since FROM span) GROUP BY 1)
+          SELECT to_char(days.d, 'YYYY-MM-DD') AS day, coalesce(created.n, 0) AS created, coalesce(resolved.n, 0) AS resolved, coalesce(responded.n, 0) AS first_responses,
+            coalesce(written.customer, 0) AS customer_messages, coalesce(written.team, 0) AS team_replies
+          FROM days LEFT JOIN created USING (d) LEFT JOIN resolved USING (d) LEFT JOIN responded USING (d) LEFT JOIN written USING (d) ORDER BY days.d`)).rows as IssueStats["series"];
         const n = (v: unknown) => Number(v ?? 0);
         return {
           counts: { open: n(c.open), waiting_on_us: n(c.on_us), waiting_on_customer: n(c.on_customer), mine: mineId ? n(c.mine) : null, unassigned: n(c.unassigned), breaching: n(c.breaching), done: n(c.done) },

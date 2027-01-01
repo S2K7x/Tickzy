@@ -33,7 +33,7 @@ if (!["api", "ingest", "web", "worker", "all"].includes(roleArg)) {
   process.exit(1);
 }
 const config = loadConfig();
-const database = createDatabase(config.DATABASE_URL);
+const database = createDatabase(config.DATABASE_URL, { onConnectionError: (err) => app.log.warn({ err }, "database connection lost") });
 // Error tracking and metrics (T-605, ADR-066).
 const reporter = config.SENTRY_DSN
   ? createErrorReporter({ dsn: config.SENTRY_DSN, release: config.RELEASE, environment: config.ENVIRONMENT, role: roleArg, onDrop: (msg) => app.log.warn(msg) })

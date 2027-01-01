@@ -52,7 +52,7 @@ if (mode === "new") {
   ok((await call("POST", `/v1/issues/${inbound.id}/messages`, { body: "Looking into it", visibility: "public" })).status === 201, "answered it");
   await until("the answer is sent", async () => (await sent()).some((m) => /jane@customer\.example/.test(m.To) && /Looking into it/.test(m.TextBody)));
   ok(true, "the customer got the answer by email");
-  console.log(JSON.stringify({ cookie, workspace, issues: 2 }));
+  console.log(JSON.stringify({ cookie, workspace, address, issues: 2 }));
 } else if (mode === "erase") {
   ({ cookie, workspace } = JSON.parse(readFileSync(file, "utf8")));
   const jane = (await call("GET", "/v1/contacts?q=jane")).body.data;

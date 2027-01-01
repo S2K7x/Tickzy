@@ -71,12 +71,15 @@ async function waitForLink(email, timeoutMs = 10000) {
   await page.getByLabel("Company or team name").fill("E2E Support Co");
   await page.getByLabel("Workspace URL").fill(slug);
   await page.getByRole("button", { name: "Create workspace" }).click();
+  // A new workspace continues with setup (S11, T-309).
+  await page.getByRole("heading", { name: "Set up E2E Support Co" }).waitFor({ timeout: 10000 });
+  await page.goto(`${BASE}/`);
   await page.getByRole("heading", { name: "Overview" }).waitFor({ timeout: 10000 });
   check(await page.getByText("E2E Support Co").first().isVisible(), "workspace created and shown in the app");
 
   const reused = await page.context().newPage();
   await reused.goto(link);
-  await reused.getByRole("heading", { name: /Overview|This link didn't work/ }).waitFor({ timeout: 10000 });
+  await reused.getByRole("heading", { name: /Overview|Set up|This link didn't work/ }).waitFor({ timeout: 10000 });
   check(true, "re-opening a used link does not create a second session or crash");
   await reused.close();
 

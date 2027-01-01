@@ -54,7 +54,8 @@ const fake = http.createServer((req, res) => {
   check(authorizeUrl && authorizeUrl.searchParams.get("client_id") === "1111.2222" && authorizeUrl.searchParams.get("redirect_uri") === `${BASE}/v1/channels/slack/oauth/callback`, "authorize URL carries our client id and callback");
   const exchange = calls.find((c) => c.method === "oauth.v2.access");
   check(exchange && exchange.form.code === `code-${RUN}` && /^Basic /.test(exchange.auth) && !exchange.form.client_secret, "code exchanged server-side with Basic auth");
-  check(await page.getByText("Acme Corp (Slack)").isVisible() && await page.getByText("Connected", { exact: true }).isVisible(), "connection shown with the Slack workspace name");
+  await page.getByText("Acme Corp (Slack)", { exact: true }).waitFor(); // the connection is read after the notice shows
+  check(await page.getByText("Connected", { exact: true }).isVisible(), "connection shown with the Slack workspace name");
   check(!(await page.content()).includes("xoxb-"), "the token never reaches the browser");
   // T-304b: choose channels.
   const list = page.getByRole("list", { name: "Slack channels" });

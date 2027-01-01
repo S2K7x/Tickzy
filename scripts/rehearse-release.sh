@@ -41,6 +41,13 @@ for s in web worker; do
   if grep -q '^DATABASE_OWNER_URL=' "$DIR/env"; then echo "FAIL $s holds DATABASE_OWNER_URL"; exit 1; fi
   echo "PASS $s: no DATABASE_OWNER_URL, runs as $(dc exec -T "$s" id -un)"
 done
+echo "== the database restarts under the running application"
+started() { dc ps -q web worker | xargs docker inspect -f '{{.Name}} {{.State.StartedAt}} {{.State.Running}}' | sort; }
+before=$(started); dc restart db >/dev/null 2>&1; dc up -d --wait db >/dev/null 2>&1
+for _ in $(seq 30); do dc exec -T web node -e 'fetch("http://127.0.0.1:8080/readyz").then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))' && break; sleep 1; done
+[ "$(started)" = "$before" ] || { echo "FAIL a process ended"; dc ps -a; exit 1; }
+echo "PASS web and worker kept running"
+node_in /repo/deploy/rehearsal/journey.mjs new >/dev/null # sign-in, inbound email, worker, outbound email
 echo "== a release with a broken configuration is refused before anything changes"
 if dc run --rm -e AUTH_DEV_MODE=true release >"$DIR/refused" 2>&1; then echo "FAIL it was accepted"; exit 1; fi
 grep -q "AUTH_DEV_MODE must never be enabled" "$DIR/refused" && echo "PASS refused: $(grep -m1 -o 'AUTH_DEV_MODE must.*' "$DIR/refused")"

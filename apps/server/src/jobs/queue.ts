@@ -35,6 +35,8 @@ export interface JobQueue {
   ensureQueue(name: string): Promise<void>;
   send<T extends object>(queue: string, data: T, opts?: SendOptions): Promise<string | null>;
   work<T>(queue: string, handler: JobHandler<T>, opts?: { concurrency?: number; pollSeconds?: number }): Promise<void>;
+  /** There is work in this queue: this process's workers look now instead of at their next poll. */
+  wake(queue: string): void;
 }
 
 export interface QueueObserver {
@@ -46,6 +48,7 @@ export interface QueueObserver {
 export function createPgBossQueue(connectionString: string, observer?: QueueObserver): JobQueue {
   const boss = new PgBoss({ connectionString, schema: "pgboss", supervise: true, schedule: false });
   const created = new Set<string>();
+  const workerIds = new Map<string, string[]>();
   const log: QueueObserver["log"] = observer?.log ?? ((msg, fields) => console.error(msg, fields));
   boss.on("error", (err: unknown) => log("job queue error", { err }, "error"));
 
@@ -58,7 +61,10 @@ export function createPgBossQueue(connectionString: string, observer?: QueueObse
     },
     async ensureQueue(name) {
       if (created.has(name)) return;
-      await boss.createQueue(name, { retryLimit: QUEUE_RETRY_LIMIT, retryDelay: 5, retryBackoff: true });
+      // A job whose worker died (no sign of life for 30 s) goes to another one; without this it waits 15 minutes.
+      const options = { retryLimit: QUEUE_RETRY_LIMIT, retryDelay: 5, retryBackoff: true, heartbeatSeconds: 30 };
+      await boss.createQueue(name, options);
+      await boss.updateQueue(name, options);
       created.add(name);
     },
     async send(queue, data, opts = {}) {
@@ -73,8 +79,10 @@ export function createPgBossQueue(connectionString: string, observer?: QueueObse
     async work<T>(queue: string, handler: JobHandler<T>, opts: { concurrency?: number; pollSeconds?: number } = {}) {
       await this.ensureQueue(queue);
       const workers = Math.max(1, opts.concurrency ?? 1);
+      const ids: string[] = [];
+      workerIds.set(queue, ids);
       for (let i = 0; i < workers; i++) {
-        await boss.work<T>(queue, { batchSize: 1, pollingIntervalSeconds: opts.pollSeconds ?? 2 }, async (jobs) => {
+        const id: string = await boss.work<T>(queue, { batchSize: 1, pollingIntervalSeconds: opts.pollSeconds ?? 2 }, async (jobs) => {
           for (const job of jobs) {
             const started = performance.now();
             try {
@@ -88,8 +96,15 @@ export function createPgBossQueue(connectionString: string, observer?: QueueObse
               throw err;
             }
           }
+          // Look for the next job at once: waiting for the next poll after every job would cap each worker at one job
+          // per poll, whatever the backlog (found by the load test, ADR-066). An empty look goes back to polling.
+          boss.notifyWorker(id);
         });
+        ids.push(id);
       }
+    },
+    wake(queue) {
+      for (const id of workerIds.get(queue) ?? []) boss.notifyWorker(id);
     },
   };
 }
