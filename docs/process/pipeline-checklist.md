@@ -1,18 +1,18 @@
 # Pipeline Checklist — Tickzy (live status)
 
-- **Last updated:** 2026-11-23 (T-207 search). Legend: ✅ done · 🟡 in progress / partial · ⬜ not started. Each item links to its evidence.
+- **Last updated:** 2027-01-01 (launch preparation). Legend: ✅ done · 🟡 in progress / partial · ⬜ not started. Each item links to its evidence.
 - Rules: update this file whenever an item changes status; an item is ✅ only with linked evidence (document, test, or deployment).
 - Process definition: [`development-pipeline.md`](development-pipeline.md).
 
-**Overall:** 25 ✅ · 17 🟡 · 14 ⬜ (of 56). **Current position:** Stage 5 (Build), M2 complete; threat model v1 written → T-110/T-112 then M3 (channels); Slack ToS legal review (founder) open, while Stage 1 user research/validation remains open on the discovery track.
+**Overall:** 25 ✅ · 18 🟡 · 13 ⬜ (of 56). **Current position:** Stage 5 (Build), M2 complete; threat model v1 written → T-110/T-112 then M3 (channels); Slack ToS legal review (founder) open, while Stage 1 user research/validation remains open on the discovery track.
 
 ## 01 · Discovery (3/6)
 - ✅ Define the idea and problem — `docs/strategy/product-strategy.md` §1
 - ✅ Market and competitor research — `docs/research/competitors/`, `docs/comparisons/`
-- ⬜ User research (≥10 target-user interviews) — interview guide still to write (`docs/progress/next-research-tasks.md` #11)
+- ⬜ User research (≥10 target-user interviews) — interview guide ready (`docs/pilot/interviews.md`), no interview held yet
 - ✅ Define target audience — `product-strategy.md` §3 (hypothesis until interviews confirm)
 - ⬜ Validate the opportunity (≥5 design-partner commitments)
-- 🟡 Business & legal viability — pricing hypothesis `product-strategy.md` §9; **Slack API ToS legal review open**
+- 🟡 Business & legal viability — pricing hypothesis `product-strategy.md` §9; **Slack API ToS legal review open** (terms read and questions ready: `docs/legal/README.md`); privacy policy, terms and DPA drafted, not validated
 
 ## 02 · Product definition (6/6)
 - ✅ Product vision & strategy — `docs/strategy/product-strategy.md`
@@ -67,7 +67,7 @@
 - 🟡 Monitoring, SLOs and alerting — built (ADR-066, `slo.md`); live once deployed
 - 🟡 Error tracking and logging — reporter built; Sentry project needed (founder); tracing later
 - ✅ Incident response runbook and postmortem template — `docs/operations/runbooks/`
-- ⬜ Security patching & dependency update routine
+- 🟡 Security patching & dependency update routine — `docs/operations/security-updates.md`, `.github/dependabot.yml`, weekly CI; active once on `main` and switched on in GitHub (founder)
 - 🟡 Backup and restore drills — in CI on every change ✅; on real services ⬜
 - ⬜ Product & AI analytics instrumentation
 - ⬜ Status page and customer communication

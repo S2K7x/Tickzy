@@ -41,5 +41,8 @@ Tickzy is a planned B2B customer support & ticketing platform. **This repository
 ## Security
 [Threat model](security/threat-model.md) (STRIDE per component, risk register TM-1…12)
 
+## Launch
+[Ma liste de mise en production](operations/mise-en-production.md) · [Legal drafts](legal/README.md) · [Pilot kit](pilot/README.md) · [Deployment](operations/deployment.md) · [Security updates](operations/security-updates.md) · [Runbooks](operations/runbooks/incident.md)
+
 ## Roadmap & progress
 [Master roadmap](roadmap/master-roadmap.md) · [Development checklist](roadmap/development-checklist.md) · [Status](progress/research-status.md) · [Completed](progress/completed-research.md) · [Next tasks](progress/next-research-tasks.md)

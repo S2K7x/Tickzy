@@ -121,7 +121,7 @@
 | T-605 | P0 | M | all | Load test ingestion (k6), SLOs & dashboards, alerting | NFR-1/2 met | load report ✅ done 2027-01-01 (ADR-066; `docs/operations/load-test.md`, `slo.md`). Open: repeat on staging; external uptime check (founder) |
 | T-606 | P0 | M | all | Deploy pipeline (Fly.io + Neon), backups/restore drill, runbooks | restore tested | drill log 🟡 built and rehearsed 2027-01-01 (ADR-065; `docs/operations/deployment.md`, `runbooks/`). Open: first deployment and restore on real Fly/Neon/R2 accounts (founder: `mise-en-production.md`) |
 | T-608 | P0 | M | T-203, T-310a | Personal data: export and erase a customer, export and delete a workspace | NFR-4 | every table searched for traces; isolation; browser ✅ done 2027-01-01 (ADR-064; migration 0039; `docs/operations/data-protection.md`) |
-| T-607 | P0 | S | all | Design-partner onboarding kit & feedback loop | 5 partners live | — |
+| T-607 | P0 | S | all | Design-partner onboarding kit & feedback loop | 5 partners live | 🟡 kit written 2027-01-01 (`docs/pilot/`: schedule, interviews, messages, welcome guide). Open: the five partners (founder) |
 
 ## Phase B — GA (P1, summarised epics)
 E20 Customer agent live + approvals + budgets · E21 Backtests & QA rubrics · E22 Knowledge gaps & help center · E23 Workflows builder v1 (versioning, dry-run) · E24 Problems & broadcasts · E25 Portal · E26 SAML SSO (WorkOS) · E27 HubSpot/Salesforce · E28 Importers (Zendesk, Intercom, Pylon, Plain) · E29 Billing & metering (Stripe) · E30 EU region cell · E31 MCP server, context cards, TS SDK · E32 Slack Marketplace listing · E33 SOC 2 Type I · E34 Merge/split, bulk actions, emoji actions, edit/delete sync, AI segmentation mode.

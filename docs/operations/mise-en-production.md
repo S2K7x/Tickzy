@@ -16,10 +16,10 @@ Tout ce que je pouvais construire et tester sans tes comptes est fait. Voici ce 
 - [ ] **3 domaines distincts** : application, fichiers, widget. Trois noms différents, pas des sous-domaines du même.
 - [ ] **Fly.io** : organisation, carte bancaire, double authentification.
 - [ ] **Neon** : un projet *staging* et un projet *production*, Francfort, Postgres 17, historique de 7 jours ou plus.
-- [ ] **Cloudflare R2** : un espace pour les fichiers, un autre pour les sauvegardes (avec verrou de 30 jours).
-- [ ] **Postmark** : serveur, domaine d'envoi vérifié (DKIM, Return-Path), domaine de réception, webhooks. Le compte doit être approuvé par Postmark : compte un ou deux jours.
+- [ ] **Cloudflare R2** : un espace pour les fichiers, un autre pour les sauvegardes (avec verrou de 30 jours). À la création, choisir **la juridiction « European Union »** : impossible à changer ensuite.
+- [ ] **Postmark** : serveur, domaine d'envoi vérifié (DKIM, Return-Path), domaine de réception, webhooks. Le compte doit être approuvé par Postmark : compte un ou deux jours. Les e-mails y restent 45 jours **aux États-Unis** ; une option payante réduit à 7 jours, je la conseille.
 - [ ] **Google** et **Microsoft** : applications de connexion (`sign-in-providers.md`).
-- [ ] **Sentry** (région UE) et une règle d'alerte vers ton e-mail et ton téléphone.
+- [ ] **Sentry** (région UE, à choisir à la création ; accepter le contrat de sous-traitance) et une règle d'alerte vers ton e-mail et ton téléphone.
 - [ ] **Surveillance externe** de `https://<app>/readyz` chaque minute (Better Stack, UptimeRobot…). Obligatoire : Tickzy ne peut pas signaler sa propre panne.
 - [ ] **Slack** : créer l'application (`slack-app.md`). Ne pas l'ouvrir au public avant l'avis juridique.
 
@@ -32,12 +32,16 @@ Tout ce que je pouvais construire et tester sans tes comptes est fait. Voici ce 
 - [ ] Restauration réelle dans une base Neon vide (`runbooks/restore.md`). Condition pour passer en production.
 
 ## Étape 5 — Juridique
-- [ ] Politique de confidentialité, conditions d'utilisation, contrat de sous-traitance (DPA), liste des sous-traitants (Fly, Neon, Cloudflare, Postmark, Sentry, Slack, fournisseur d'IA).
+Les **brouillons sont prêts** : [`docs/legal/`](../legal/README.md). Commence cette étape tôt, c'est souvent la plus longue.
+- [ ] Compléter les `[…]`, puis faire valider les quatre textes par un juriste.
+- [ ] Les publier sur ton site.
+- [ ] Signer le contrat de sous-traitance de Fly.io et accepter celui de Sentry ; garder une copie des autres.
 - [ ] Adresse de support et adresse de sécurité.
-- [ ] Avis juridique sur les conditions de l'API Slack (conservation, usage de l'IA).
+- [ ] Avis juridique sur les conditions de l'API Slack (questions prêtes dans la même page).
 - [ ] IA : la laisser désactivée tant que les conditions « zéro conservation » ne sont pas signées.
 
 ## Étape 6 — Production
 - [ ] Mêmes étapes que staging, avec validation manuelle sur GitHub.
 - [ ] Première sauvegarde réussie, alerte de test reçue sur ton téléphone.
-- [ ] Inviter le premier client pilote.
+- [ ] Activer les mises à jour de sécurité ([deux réglages GitHub](security-updates.md)).
+- [ ] Inviter le premier client pilote, avec le [kit pilote](../pilot/README.md).
