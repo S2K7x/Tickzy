@@ -1,0 +1,32 @@
+# Routine updates (docs/operations/security-updates.md). Dependabot only opens pull requests: CI decides, a person merges.
+# Two weeks of waiting (the rule in pnpm-workspace.yaml): most poisoned releases are found within days. Security fixes do
+# not wait; they need "Dependabot security updates" switched on in the repository's settings.
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule: { interval: weekly, day: monday, time: "05:00", timezone: Europe/Paris }
+    cooldown: { default-days: 14 }
+    open-pull-requests-limit: 5
+    groups:
+      production: { dependency-type: production, update-types: [minor, patch] }
+      development: { dependency-type: development, update-types: [minor, patch] }
+    ignore:
+      # Follows the Node version we run.
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: { interval: monthly }
+    cooldown: { default-days: 14 }
+    groups:
+      actions: { patterns: ["*"] }
+  - package-ecosystem: docker
+    directories: [/, /deploy/backup]
+    schedule: { interval: weekly, day: monday, time: "05:00", timezone: Europe/Paris }
+    ignore:
+      # Major versions of Node and Postgres are decisions, not updates.
+      - dependency-name: node
+        update-types: ["version-update:semver-major"]
+      - dependency-name: postgres
+        update-types: ["version-update:semver-major"]

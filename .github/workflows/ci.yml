@@ -3,6 +3,9 @@ on:
   push:
     branches: [main]
   pull_request:
+  # Weekly, without any change of ours: new advisories for what we already run, and base images that got fixes
+  # (docs/operations/security-updates.md). Never deploys: deploy.yml follows pushes only.
+  schedule: [{ cron: "23 4 * * 1" }]
 
 permissions: { contents: read }
 # A newer push to a pull request replaces the run of the older one; every commit of main is checked.
@@ -50,6 +53,7 @@ jobs:
   # The browser suites against the real stack (TEST-6, T-604), in groups side by side. The group "internet" reads a real
   # website and is run by hand before a release.
   browser:
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:

@@ -1,9 +1,10 @@
 # syntax=docker/dockerfile:1
 # One image for every process (ADR-065): web (API, webhooks, web app), worker, and the release step (config check + migrations).
 # The server runs TypeScript directly on Node (type stripping), so there is no server build; only the web app is built.
-ARG NODE_IMAGE=node:22-bookworm-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e
+# Written out, not an ARG, so that Dependabot can update it.
+FROM node:22-bookworm-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e AS platform
 
-FROM ${NODE_IMAGE} AS base
+FROM platform AS base
 ENV PNPM_HOME=/pnpm PATH=/pnpm:$PATH CI=true
 WORKDIR /app
 RUN npm install --global pnpm@10.28.0
@@ -23,7 +24,7 @@ RUN pnpm --filter @tickzy/web build
 FROM base AS deps
 RUN pnpm install --frozen-lockfile --prod --filter "@tickzy/server..." --ignore-scripts
 
-FROM ${NODE_IMAGE} AS runtime
+FROM platform AS runtime
 WORKDIR /app
 COPY --from=deps /app/node_modules node_modules
 COPY --from=deps /app/apps/server/node_modules apps/server/node_modules
