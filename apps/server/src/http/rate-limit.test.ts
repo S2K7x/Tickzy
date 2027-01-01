@@ -115,6 +115,16 @@ describe("rate limiting (T-106, SEC-9)", () => {
     }
     clock += 60_000;
     await proxied.close();
+
+    // Fly.io (ADR-065): "…whatever the client sent, client, the app's own address" → two hops. A made-up first address changes nothing.
+    const fly = await appWith({ ip: 2, trustProxy: "2" });
+    const from = (sent: string, client: string) => fly.inject({ url: "/v1/auth/session", headers: { "x-forwarded-for": `${sent}${client}, 66.241.124.1` }, remoteAddress: "172.16.0.1" });
+    expect((await from("", "5.5.5.5")).statusCode).toBe(401);
+    expect((await from("9.9.9.9, ", "5.5.5.5")).statusCode).toBe(401);
+    expect((await from("8.8.8.8, ", "5.5.5.5")).statusCode).toBe(429);
+    expect((await from("", "6.6.6.6")).statusCode).toBe(401);
+    clock += 60_000;
+    await fly.close();
   });
 });
 

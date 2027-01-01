@@ -6,8 +6,12 @@ packages:
 # dependant's own range resolves to a patched version. Pin versions released ≥ 2 weeks ago.
 overrides:
   # GHSA-96hv-2xvq-fx4p (high, memory-exhaustion DoS), GHSA-58qx-3vcg-4xpx and GHSA-37g9-w4hg-h9qr (high, memory
-  # exhaustion via unbounded automatic pongs; fixed in 8.23.0, released 2026-11-12) — via @fastify/websocket (realtime).
-  ws: 8.23.0
+  # exhaustion via unbounded automatic pongs; fixed in 8.23.0) and four later high ones (memory exhaustion, a crash and
+  # blocking while parsing frames, e.g. GHSA-25qv-j4h4-x525; fixed in 8.23.4, released 2026-12-18) — via
+  # @fastify/websocket (realtime).
+  ws: 8.23.4
+  # High: uncontrolled resource consumption; fixed in 4.3.3, released 2026-12-06 — via secretlint (dev tool).
+  js-yaml@4: 4.3.3
   # GHSA-ghv9-86vm-4v8m, GHSA-m6qr-m48x-3xhh, GHSA-w3gc-668g-rf8f (Windows-only command injection, via eslint; dev tool)
   # — fixed in 7.1.2, released 2026-11-29 (≥ 2 weeks on 2026-12-13). Replaces the dated audit exceptions.
   cross-spawn: 7.1.2

@@ -177,4 +177,35 @@ describe("migrations", () => {
       await admin.end();
     }
   });
+
+  it("run with an owner that is no superuser but holds BYPASSRLS, as on Neon: search keeps its index (T-606)", async () => {
+    const admin = new pg.Client({ connectionString: testOwnerUrl() });
+    await admin.connect();
+    const { rows: [su] } = await admin.query("SELECT rolsuper FROM pg_roles WHERE rolname = current_user");
+    if (!su.rolsuper) { await admin.end(); return; } // cannot arrange roles without a superuser
+    const db = "tickzy_neonlike_test", role = "tz_owner_neonlike";
+    const url = new URL(testOwnerUrl());
+    url.username = role; url.password = "x"; url.pathname = `/${db}`;
+    try {
+      await admin.query(`DROP DATABASE IF EXISTS ${db} WITH (FORCE)`);
+      await admin.query(`DROP ROLE IF EXISTS ${role}`);
+      await admin.query(`CREATE ROLE ${role} LOGIN PASSWORD 'x' NOSUPERUSER CREATEDB CREATEROLE BYPASSRLS`);
+      // What a role that created these two would hold on them.
+      await admin.query(`GRANT tickzy_app, tickzy_system TO ${role} WITH ADMIN TRUE, INHERIT FALSE, SET FALSE`);
+      await admin.query(`CREATE DATABASE ${db} OWNER ${role}`);
+      await migrate(url.toString());
+      const owner = new pg.Client({ connectionString: url.toString() });
+      await owner.connect();
+      try {
+        const { rows: [r] } = await owner.query(
+          "SELECT search_index_available() AS indexed, has_schema_privilege('tickzy_system', 'public', 'CREATE') AS can_create, pg_has_role('tickzy_app', 'tickzy_system', 'MEMBER') AS app_member");
+        expect(r).toEqual({ indexed: true, can_create: false, app_member: false });
+      } finally { await owner.end(); }
+    } finally {
+      await admin.query(`DROP DATABASE IF EXISTS ${db} WITH (FORCE)`);
+      await admin.query(`DROP OWNED BY ${role} CASCADE`).catch(() => undefined);
+      await admin.query(`DROP ROLE IF EXISTS ${role}`);
+      await admin.end();
+    }
+  });
 });

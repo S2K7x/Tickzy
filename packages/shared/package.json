@@ -31,6 +31,10 @@
     "./strict-csp": {
       "types": "./src/strict-csp.ts",
       "default": "./src/strict-csp.ts"
+    },
+    "./web-security": {
+      "types": "./src/web-security.ts",
+      "default": "./src/web-security.ts"
     }
   },
   "scripts": {

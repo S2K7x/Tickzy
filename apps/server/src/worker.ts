@@ -16,6 +16,7 @@ import { runDueSlackErasures } from "./modules/slack/erasure.ts";
 import { runDueWorkspaceDeletions } from "./modules/privacy/deletion.ts";
 import type { PostmarkAccountClient } from "./lib/postmark-account.ts";
 import { sql } from "drizzle-orm";
+import { beat, HEARTBEAT_INTERVAL_MS } from "./modules/ops/monitor.ts";
 import { runSlaChecks, SLA_CHECK_INTERVAL_MS } from "./modules/sla/checker.ts";
 import { AUTO_CLOSE_INTERVAL_MS, runAutoClose } from "./modules/issues/auto-close.ts";
 import { METRICS_ROLLUP_INTERVAL_MS, runMetricsRollup } from "./modules/analytics/rollup.ts";
@@ -31,6 +32,11 @@ export async function startWorker(deps: { database: Database; queue: JobQueue; c
   await consumers.start();
   const relay = new OutboxRelay(deps.database.pool, deps.queue, consumers.subscriptions, { log: deps.log, ...(deps.pollMs ? { pollMs: deps.pollMs } : {}) });
   await relay.start();
+  // Sign of life for the service monitor (T-605, ADR-066).
+  const heartbeat = () => void beat(deps.database.db).catch((err: unknown) => deps.log("heartbeat failed", err));
+  heartbeat();
+  const beatTimer = setInterval(heartbeat, HEARTBEAT_INTERVAL_MS);
+  beatTimer.unref();
   // Hourly, and once at start: raw provider payloads past their retention (threat model §6.1), Slack data 30 days after
   // a disconnect (ADR-044), workspaces whose deletion is due (ADR-064), expired sessions and used sign-in links (ADR-021).
   let purging = false;
@@ -102,6 +108,7 @@ export async function startWorker(deps: { database: Database; queue: JobQueue; c
   rollupTimer.unref();
   return {
     async stop() {
+      clearInterval(beatTimer);
       clearInterval(rollupTimer);
       clearInterval(closeTimer);
       clearInterval(slaTimer);

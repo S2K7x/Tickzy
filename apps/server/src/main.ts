@@ -20,17 +20,25 @@ import { createSlackApi } from "./lib/slack-api.ts";
 import { createSlackFileDownloader } from "./lib/slack-files.ts";
 import { slackEventsChannel } from "./modules/slack/events-channel.ts";
 import { slackDeliveryAdapter } from "./modules/slack/delivery-adapter.ts";
+import { createErrorReporter } from "./lib/error-reporter.ts";
+import { createMetrics, serveMetrics } from "./lib/metrics.ts";
+import { createMonitor, MONITOR_INTERVAL_MS } from "./modules/ops/monitor.ts";
 import { widgetDeliveryAdapter } from "./modules/widget/delivery.ts";
 
-// Process roles (architecture §3): `api` (REST + WebSocket), `ingest` (provider webhooks), `worker` (jobs), or `all`
-// (solo-stage default: one process runs everything).
+// Process roles (architecture §3): `api` (REST + WebSocket + web app), `ingest` (provider webhooks), `web` (both: what
+// production runs next to the worker, ADR-065), `worker` (jobs), or `all` (one process runs everything).
 const roleArg = process.argv.find((a) => a.startsWith("--role="))?.slice("--role=".length) ?? process.env.TICKZY_ROLE ?? "all";
-if (!["api", "ingest", "worker", "all"].includes(roleArg)) {
-  console.error(`unknown role "${roleArg}" (expected api | ingest | worker | all)`);
+if (!["api", "ingest", "web", "worker", "all"].includes(roleArg)) {
+  console.error(`unknown role "${roleArg}" (expected api | ingest | web | worker | all)`);
   process.exit(1);
 }
 const config = loadConfig();
 const database = createDatabase(config.DATABASE_URL);
+// Error tracking and metrics (T-605, ADR-066).
+const reporter = config.SENTRY_DSN
+  ? createErrorReporter({ dsn: config.SENTRY_DSN, release: config.RELEASE, environment: config.ENVIRONMENT, role: roleArg, onDrop: (msg) => app.log.warn(msg) })
+  : null;
+const metrics = config.METRICS_PORT ? createMetrics({ role: roleArg, release: config.RELEASE }) : null;
 // One registry shared by the API (decides whether a reply is deliverable) and the worker (delivers it).
 // Channel adapters are registered here as channels ship (Slack, email — M3).
 const postmark = config.EMAIL_TRANSPORT === "postmark" && config.POSTMARK_SERVER_TOKEN
@@ -67,10 +75,10 @@ const aiGateway = (opts?: { timeoutMs: number; maxRetries: number }) => {
 const postmarkAccount = postmark && config.POSTMARK_ACCOUNT_TOKEN ? createPostmarkAccountClient({ accountToken: config.POSTMARK_ACCOUNT_TOKEN, baseUrl: config.POSTMARK_API_URL }) : null;
 const app = await buildApp({
   config, database, email: emailTransport, channels, ingest, files: fileStore, slackApi,
-  postmarkAccount,
+  postmarkAccount, reporter, metrics,
   suppressions: postmark,
   ai: aiGateway({ timeoutMs: 40_000, maxRetries: 1 }),
-  surfaces: { api: roleArg === "api" || roleArg === "all", ingest: roleArg === "ingest" || roleArg === "all" },
+  surfaces: { api: ["api", "web", "all"].includes(roleArg), ingest: ["ingest", "web", "all"].includes(roleArg) },
 });
 // ADR-028: without the tickzy_system role, search stays correct but scans instead of using its index.
 void searchIndexAvailable(database.db).then((ok) => {
@@ -82,7 +90,10 @@ if (roleArg === "worker" || roleArg === "all") {
   const ai = aiGateway();
   worker = await startWorker({
     database,
-    queue: createPgBossQueue(config.DATABASE_URL),
+    queue: createPgBossQueue(config.DATABASE_URL, {
+      log: (msg, fields, level) => app.log[level](fields, msg),
+      ran: (queue, outcome, seconds) => metrics?.jobs.observe({ queue, outcome }, seconds),
+    }),
     channels,
     ingest,
     files: fileStore ? { store: fileStore, scanner } : null,
@@ -100,16 +111,34 @@ if (roleArg === "worker" || roleArg === "all") {
   app.log.info("worker started");
 }
 
+// The service monitor belongs to the process that faces customers: it must outlive the worker it watches.
+let monitorTimer: NodeJS.Timeout | null = null;
+if (["api", "web", "all"].includes(roleArg)) {
+  const monitor = createMonitor({ db: database.db, log: app.log, metrics });
+  monitorTimer = setInterval(() => void monitor.check(), MONITOR_INTERVAL_MS);
+}
+const metricsServer = metrics && config.METRICS_PORT ? await serveMetrics(metrics, config.METRICS_PORT) : null;
+
+// A bug that escaped every handler: say so, tell error tracking, and let the platform start a clean process.
+for (const event of ["uncaughtException", "unhandledRejection"] as const) {
+  process.on(event, (err: unknown) => {
+    app.log.fatal({ err }, event);
+    void (reporter?.flush(2_000) ?? Promise.resolve()).finally(() => process.exit(1));
+  });
+}
+
 const shutdown = async (signal: string) => {
   app.log.info({ signal }, "shutting down");
+  if (monitorTimer) clearInterval(monitorTimer);
+  metricsServer?.close();
   await app.close();
   await worker?.stop();
   await database.close();
+  await reporter?.flush(2_000);
   process.exit(0);
 };
 process.on("SIGTERM", () => void shutdown("SIGTERM"));
 process.on("SIGINT", () => void shutdown("SIGINT"));
 
-if (roleArg !== "worker") {
-  await app.listen({ port: config.PORT, host: config.HOST });
-}
+// The worker listens too, for /healthz and /readyz only.
+await app.listen({ port: config.PORT, host: config.HOST });

@@ -1,0 +1,27 @@
+# Virus scanner for attachments (ADR-036, ADR-065): private, reachable only from the organisation's own network at
+# <app>.flycast:3310. Deploy once per environment with `fly deploy --flycast --ha=false`; it updates its signatures itself.
+app = "tickzy-clamav-staging"
+primary_region = "fra"
+
+[build]
+  image = "clamav/clamav:stable"
+
+[mounts]
+  source = "signatures"
+  destination = "/var/lib/clamav"
+
+[[services]]
+  internal_port = 3310
+  protocol = "tcp"
+  auto_stop_machines = "off"
+  min_machines_running = 1
+  [[services.ports]]
+    port = 3310
+  [[services.tcp_checks]]
+    interval = "30s"
+    timeout = "5s"
+    grace_period = "120s"
+
+[[vm]]
+  size = "shared-cpu-2x"
+  memory = "4gb"

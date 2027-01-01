@@ -13,6 +13,17 @@ export interface MigrationResult {
   skipped: string[];
 }
 
+const migrationNames = async (dir: string) =>
+  // The migrations directory comes from the operator's command line / code, never from a request.
+  // eslint-disable-next-line security/detect-non-literal-fs-filename
+  (await readdir(dir)).filter((f) => f.endsWith(".sql")).sort();
+
+/** Migrations this release brings that the database does not have yet (`/readyz`). Newer ones in the database are fine: that is a rollback. */
+export async function pendingMigrations(db: { query(text: string): Promise<{ rows: unknown[] }> }, dir: string = MIGRATIONS_DIR): Promise<string[]> {
+  const done = new Set(((await db.query("SELECT name FROM _migrations")).rows as { name: string }[]).map((r) => r.name));
+  return (await migrationNames(dir)).filter((f) => !done.has(f));
+}
+
 /**
  * Applies `migrations/*.sql` in lexical order, each in its own transaction, recording name + checksum.
  * Must run with the owner role (creates roles/policies). Refuses to continue if an applied file changed.
@@ -24,9 +35,7 @@ export async function migrate(ownerUrl: string, dir: string = MIGRATIONS_DIR): P
     await client.query("SELECT pg_advisory_lock($1)", [LOCK_KEY]);
     await client.query(`CREATE TABLE IF NOT EXISTS _migrations (
       name text PRIMARY KEY, checksum text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now())`);
-    // The migrations directory comes from the operator's command line / code, never from a request.
-    // eslint-disable-next-line security/detect-non-literal-fs-filename
-    const files = (await readdir(dir)).filter((f) => f.endsWith(".sql")).sort();
+    const files = await migrationNames(dir);
     const { rows } = await client.query<{ name: string; checksum: string }>("SELECT name, checksum FROM _migrations");
     const done = new Map(rows.map((r) => [r.name, r.checksum]));
     const result: MigrationResult = { applied: [], skipped: [] };
@@ -43,7 +52,9 @@ export async function migrate(ownerUrl: string, dir: string = MIGRATIONS_DIR): P
       await ensureOwnerCanActAsAppRole(client);
       await client.query("BEGIN");
       try {
+        const undo = file === "0010_issue_search.sql" ? await letSystemRoleOwnFunctions(client) : null;
         await client.query(sql);
+        if (undo) await client.query(undo);
         await client.query("INSERT INTO _migrations (name, checksum) VALUES ($1, $2)", [file, checksum]);
         await client.query("COMMIT");
         result.applied.push(file);
@@ -83,6 +94,25 @@ export async function ensureOwnerCanActAsAppRole(client: pg.Client): Promise<voi
       { cause: err },
     );
   }
+}
+
+/**
+ * 0010 hands two search functions to `tickzy_system` (ADR-028). For a migration role that is not a superuser,
+ * PostgreSQL asks for more than 0010 arranges: the new owner must hold CREATE on the schema at that moment. Applied
+ * files never change, so the runner grants it for the length of that migration's transaction; the returned statement
+ * takes it back. Without BYPASSRLS the role cannot be created and 0010 itself falls back to searching without the index.
+ */
+async function letSystemRoleOwnFunctions(client: pg.Client): Promise<string | null> {
+  const { rows } = await client.query<{ needed: boolean }>(
+    "SELECT NOT rolsuper AND rolbypassrls AS needed FROM pg_roles WHERE rolname = current_user");
+  if (!rows[0]?.needed) return null;
+  await client.query(`DO $$ BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'tickzy_system') THEN
+      CREATE ROLE tickzy_system NOLOGIN BYPASSRLS NOSUPERUSER NOCREATEDB NOCREATEROLE;
+    END IF;
+  END $$`);
+  await client.query("GRANT CREATE ON SCHEMA public TO tickzy_system");
+  return "REVOKE CREATE ON SCHEMA public FROM tickzy_system";
 }
 
 /**
