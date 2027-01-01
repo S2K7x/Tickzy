@@ -97,6 +97,23 @@ async function waitForLink(email, timeoutMs = 10000) {
   const after = await page.request.get(`${BASE}/v1/auth/session`);
   check(after.status() === 401, "after sign-out the session is gone server-side");
 
+  // A slow network must not empty the form of somebody who types at once after signing in.
+  const slow = await (await browser.newContext()).newPage();
+  let sessions = 0;
+  await slow.route("**/v1/auth/session", async (route) => {
+    const res = await route.fetch();
+    if (res.status() === 200 && ++sessions > 1) await new Promise((r) => setTimeout(r, 1000));
+    await route.fulfill({ response: res });
+  });
+  const fast = `fast-typer-${Date.now()}@example.com`;
+  await slow.goto(`${BASE}/sign-in`);
+  await slow.getByLabel("Work email").fill(fast);
+  await slow.getByRole("button", { name: "Email me a sign-in link" }).click();
+  await slow.goto(await waitForLink(fast));
+  await slow.getByLabel("Company or team name").fill("Globex");
+  await slow.waitForTimeout(1800);
+  check(await slow.getByLabel("Company or team name").inputValue() === "Globex", "what is typed right after signing in stays");
+
   await browser.close();
   console.log(failures ? `\n${failures} check(s) FAILED` : "\nall checks passed");
   process.exit(failures ? 1 : 0);
