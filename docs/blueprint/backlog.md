@@ -120,6 +120,7 @@
 | T-604 | P0 | M | all | Security hardening pass (SEC-1…14), dependency scan, pen-test checklist | checklist complete | security tests |
 | T-605 | P0 | M | all | Load test ingestion (k6), SLOs & dashboards, alerting | NFR-1/2 met | load report |
 | T-606 | P0 | M | all | Deploy pipeline (Fly.io + Neon), backups/restore drill, runbooks | restore tested | drill log |
+| T-608 | P0 | M | T-203, T-310a | Personal data: export and erase a customer, export and delete a workspace | NFR-4 | every table searched for traces; isolation; browser ✅ done 2027-01-01 (ADR-064; migration 0039; `docs/operations/data-protection.md`) |
 | T-607 | P0 | S | all | Design-partner onboarding kit & feedback loop | 5 partners live | — |
 
 ## Phase B — GA (P1, summarised epics)

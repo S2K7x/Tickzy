@@ -11,10 +11,12 @@ export interface WorkspaceDto {
   issue_prefix: string;
   region: "us" | "eu";
   created_at: string;
+  /** When an admin asked to delete the workspace: the moment it is deleted (ADR-064). */
+  delete_after: string | null;
 }
 
 function toDto(w: typeof schema.workspaces.$inferSelect): WorkspaceDto {
-  return { id: w.id, name: w.name, slug: w.slug, issue_prefix: w.issuePrefix, region: w.region, created_at: w.createdAt.toISOString() };
+  return { id: w.id, name: w.name, slug: w.slug, issue_prefix: w.issuePrefix, region: w.region, created_at: w.createdAt.toISOString(), delete_after: w.deleteAfter?.toISOString() ?? null };
 }
 
 async function audit(tx: Tx, ws: string, actor: Actor, action: string, metadata: Record<string, unknown> = {}): Promise<void> {

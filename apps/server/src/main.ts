@@ -13,7 +13,7 @@ import { emailDeliveryAdapter } from "./modules/email/outbound-adapter.ts";
 import { createPostmarkClient, PostmarkEmailTransport } from "./lib/postmark.ts";
 import { createPostmarkAccountClient } from "./lib/postmark-account.ts";
 import { searchIndexAvailable } from "./modules/search/service.ts";
-import { createFsStore, createS3Store, type ObjectStore } from "./lib/storage.ts";
+import { createObjectStore } from "./lib/storage.ts";
 import { createClamdScanner } from "./lib/scanner.ts";
 import { createVault, localKeyWrapper, parseKeyring } from "./lib/vault.ts";
 import { createSlackApi } from "./lib/slack-api.ts";
@@ -47,9 +47,7 @@ const channels = createDeliveryRegistry((postmark && config.EMAIL_FROM_ADDRESS &
   ? [emailDeliveryAdapter({ db: database.db, client: postmark, fromAddress: config.EMAIL_FROM_ADDRESS, inboundDomain: config.INBOUND_EMAIL_DOMAIN })]
   : []).concat(slackApi && vault ? [slackDeliveryAdapter({ db: database.db, api: slackApi, vault })] : [], [widgetDeliveryAdapter()]));
 // Attachment storage and virus scanning (ADR-036); config guarantees production has both or neither.
-const fileStore: ObjectStore | null = config.ATTACHMENT_STORAGE === "s3"
-  ? createS3Store({ endpoint: config.S3_ENDPOINT!, bucket: config.S3_BUCKET!, accessKeyId: config.S3_ACCESS_KEY_ID!, secretAccessKey: config.S3_SECRET_ACCESS_KEY!, region: config.S3_REGION })
-  : config.ATTACHMENT_STORAGE === "fs" ? createFsStore(config.ATTACHMENT_FS_DIR!) : null;
+const fileStore = createObjectStore(config);
 const scanner = config.ATTACHMENT_SCANNER === "clamav" ? createClamdScanner({ host: config.CLAMD_HOST, port: config.CLAMD_PORT }) : null;
 // Inbound channels (provider webhooks), shared by the ingest role (receives) and the worker (processes).
 const ingest = createIngestRegistry([
@@ -65,10 +63,11 @@ const aiGateway = (opts?: { timeoutMs: number; maxRetries: number }) => {
   const provider = createModelProvider(config, opts);
   return provider ? createAiGateway({ db: database.db, provider, maxMonthlyCapUsd: config.AI_MAX_MONTHLY_CAP_USD, log: (msg, err) => app.log.error({ err }, msg) }) : null;
 };
+// Custom sending domains need the account token and outbound email (replies) to be useful.
+const postmarkAccount = postmark && config.POSTMARK_ACCOUNT_TOKEN ? createPostmarkAccountClient({ accountToken: config.POSTMARK_ACCOUNT_TOKEN, baseUrl: config.POSTMARK_API_URL }) : null;
 const app = await buildApp({
   config, database, email: emailTransport, channels, ingest, files: fileStore, slackApi,
-  // Custom sending domains need the account token and outbound email (replies) to be useful.
-  postmarkAccount: postmark && config.POSTMARK_ACCOUNT_TOKEN ? createPostmarkAccountClient({ accountToken: config.POSTMARK_ACCOUNT_TOKEN, baseUrl: config.POSTMARK_API_URL }) : null,
+  postmarkAccount,
   suppressions: postmark,
   ai: aiGateway({ timeoutMs: 40_000, maxRetries: 1 }),
   surfaces: { api: roleArg === "api" || roleArg === "all", ingest: roleArg === "ingest" || roleArg === "all" },
@@ -94,7 +93,9 @@ if (roleArg === "worker" || roleArg === "all") {
     // Automatic AI triage (T-502a, ADR-060); each workspace's admin decides whether AI runs at all.
     ai: ai ? { gateway: ai } : null,
     inboundRetentionDays: config.INBOUND_RETENTION_DAYS,
-    log: (msg, err) => app.log.error({ err }, msg),
+    postmarkAccount,
+    // Without an error it is a fact worth keeping, not a failure (alerts look at the level).
+    log: (msg, err) => (err === undefined ? app.log.warn(msg) : app.log.error({ err }, msg)),
   });
   app.log.info("worker started");
 }

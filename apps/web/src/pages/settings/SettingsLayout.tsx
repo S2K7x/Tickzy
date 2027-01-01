@@ -10,6 +10,7 @@ const SECTIONS = [
   { to: "/settings/business-hours", label: "Business hours" },
   { to: "/settings/sla-policies", label: "SLA policies" },
   { to: "/settings/notifications", label: "Notifications" },
+  { to: "/settings/privacy", label: "Data & privacy" },
 ] as const;
 
 const LATER = [

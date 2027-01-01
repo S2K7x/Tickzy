@@ -16,6 +16,7 @@ import { createOidc } from "./modules/auth/oidc.ts";
 import { registerErrorHandling } from "./http/errors.ts";
 import { registerAuth } from "./http/auth.ts";
 import { workspaceRoutes } from "./modules/workspaces/routes.ts";
+import { privacyRoutes } from "./modules/privacy/routes.ts";
 import { auditRoutes } from "./modules/audit/routes.ts";
 import { memberRoutes } from "./modules/members/routes.ts";
 import { apiTokenRoutes } from "./modules/api-tokens/routes.ts";
@@ -151,6 +152,7 @@ export async function buildApp({ config, database, email, rateLimitStore = new M
   await app.register(oauthRoutes(oidc, auth, { cookieSecure: config.COOKIE_SECURE, publicOrigin }));
   await app.register(workspaceRoutes(database.db));
   await app.register(auditRoutes(database.db));
+  await app.register(privacyRoutes(database.db, { email, appOrigin: new URL(config.APP_ORIGIN).origin, files, allowUnscanned: config.NODE_ENV !== "production" }));
   await app.register(memberRoutes(database.db, { email, appOrigin: new URL(config.APP_ORIGIN).origin }));
   await app.register(apiTokenRoutes(database.db, apiTokens));
   await app.register(customerRoutes(database.db));

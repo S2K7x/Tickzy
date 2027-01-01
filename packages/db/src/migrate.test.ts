@@ -28,6 +28,7 @@ describe("migrations", () => {
       "contacts",
       "conversations",
       "custom_field_defs",
+      "erasure_log",
       "inbound_events",
       "invitations",
       "issue_events",

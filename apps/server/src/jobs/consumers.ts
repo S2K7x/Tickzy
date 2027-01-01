@@ -14,7 +14,7 @@ import type { ObjectStore } from "../lib/storage.ts";
 import type { Scanner } from "../lib/scanner.ts";
 import type { SlackApi } from "../lib/slack-api.ts";
 import type { SlackFileDownload } from "../lib/slack-files.ts";
-import { importSlackFile, purgeSlackFiles } from "../modules/slack/files.ts";
+import { importSlackFile, purgeFiles } from "../modules/slack/files.ts";
 import type { Vault } from "../lib/vault.ts";
 import { postTriageThread } from "../modules/slack/triage.ts";
 import type { EmailTransport } from "../lib/email.ts";
@@ -102,7 +102,7 @@ export function registerConsumers(deps: { database: Database; queue: JobQueue; c
           { workspaceId: job.data.workspace_id, attachmentId: String(job.data.payload.attachment_id), connectionId: String(job.data.payload.connection_id), finalAttempt: job.retryCount >= QUEUE_RETRY_LIMIT });
       }, { concurrency: 2 });
       await deps.queue.work<OutboxJob>(PURGE_FILES_QUEUE, async (job) => {
-        if (deps.files) await purgeSlackFiles(deps.files.store, { workspaceId: job.data.workspace_id, payload: job.data.payload });
+        if (deps.files) await purgeFiles(deps.files.store, { workspaceId: job.data.workspace_id, payload: job.data.payload });
       });
       // T-307: internal Slack triage thread per new issue (ADR-041). Without Slack configured: nothing to do.
       await deps.queue.work<OutboxJob>(SLACK_TRIAGE_QUEUE, async (job) => {

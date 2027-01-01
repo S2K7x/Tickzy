@@ -359,7 +359,7 @@ function TimelineRow({ item, memberName, undeliverable, ws, role }: { item: Time
       </span>
       {m.meta?.erased ? (
         <p className="m-0 max-w-[85%] rounded-2xl border border-dashed border-line px-3.5 py-2.5 text-[13px] italic text-muted">
-          Removed: this message came from Slack, and Slack data is erased after Slack is disconnected.
+          {m.meta.erased === "contact_erased" ? "Removed: this conversation was with a person whose personal data was erased." : "Removed: this message came from Slack, and Slack data is erased after Slack is disconnected."}
         </p>
       ) : <>
       {m.meta && <MessageFlags meta={m.meta} />}
